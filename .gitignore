@@ -1,7 +1,22 @@
+# Dependencies
 node_modules/
+
+# Next.js
 .next/
+
+# Anchor / Solana
+solana-programs/target/
+solana-programs/.anchor/
+solana-programs/.mb-ledger/
+test-ledger/
+
+# Build
 coverage/
-.DS_Store
 *.log
+
+# OS
+.DS_Store
+
+# Environment
 .env*
 !.env.example

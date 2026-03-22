@@ -1,0 +1,1397 @@
+{
+  "address": "BceaWhVYrWhRZVzaoKubsurGbLuwkVaqfmJieLgzZvkr",
+  "metadata": {
+    "name": "who_rug_us",
+    "version": "0.1.0",
+    "spec": "0.1.0",
+    "description": "WHO RUG US? - On-chain social deduction game on MagicBlock Ephemeral Rollups"
+  },
+  "instructions": [
+    {
+      "name": "call_emergency",
+      "discriminator": [
+        56,
+        103,
+        97,
+        179,
+        210,
+        54,
+        219,
+        85
+      ],
+      "accounts": [
+        {
+          "name": "game_match",
+          "writable": true
+        },
+        {
+          "name": "session_signer",
+          "signer": true
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "cast_vote",
+      "discriminator": [
+        20,
+        212,
+        15,
+        189,
+        69,
+        180,
+        69,
+        151
+      ],
+      "accounts": [
+        {
+          "name": "game_match",
+          "writable": true
+        },
+        {
+          "name": "session_signer",
+          "signer": true
+        }
+      ],
+      "args": [
+        {
+          "name": "target",
+          "type": "i8"
+        }
+      ]
+    },
+    {
+      "name": "close_match",
+      "discriminator": [
+        79,
+        174,
+        36,
+        80,
+        233,
+        185,
+        176,
+        239
+      ],
+      "accounts": [
+        {
+          "name": "host",
+          "writable": true,
+          "signer": true,
+          "relations": [
+            "game_match"
+          ]
+        },
+        {
+          "name": "game_match",
+          "writable": true
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "complete_task",
+      "discriminator": [
+        109,
+        167,
+        192,
+        41,
+        129,
+        108,
+        220,
+        196
+      ],
+      "accounts": [
+        {
+          "name": "game_match",
+          "writable": true
+        },
+        {
+          "name": "session_signer",
+          "signer": true
+        }
+      ],
+      "args": [
+        {
+          "name": "task_index",
+          "type": "u8"
+        }
+      ]
+    },
+    {
+      "name": "consume_start_vrf",
+      "discriminator": [
+        253,
+        162,
+        102,
+        177,
+        67,
+        136,
+        117,
+        46
+      ],
+      "accounts": [
+        {
+          "name": "vrf_program_identity",
+          "signer": true,
+          "address": "9irBy75QS2BN81FUgXuHcjqceJJRuc9oDkAe8TKVvvAw"
+        },
+        {
+          "name": "game_match",
+          "writable": true
+        }
+      ],
+      "args": [
+        {
+          "name": "randomness",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "create_match",
+      "discriminator": [
+        107,
+        2,
+        184,
+        145,
+        70,
+        142,
+        17,
+        165
+      ],
+      "accounts": [
+        {
+          "name": "host",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "match_queue",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  116,
+                  99,
+                  104,
+                  95,
+                  113,
+                  117,
+                  101,
+                  117,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "game_match",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  97,
+                  109,
+                  101,
+                  95,
+                  109,
+                  97,
+                  116,
+                  99,
+                  104
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "match_queue.next_match_id",
+                "account": "MatchQueue"
+              }
+            ]
+          }
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "create_profile",
+      "discriminator": [
+        225,
+        205,
+        234,
+        143,
+        17,
+        186,
+        50,
+        220
+      ],
+      "accounts": [
+        {
+          "name": "player",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "player_profile",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  108,
+                  97,
+                  121,
+                  101,
+                  114,
+                  95,
+                  112,
+                  114,
+                  111,
+                  102,
+                  105,
+                  108,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "player"
+              }
+            ]
+          }
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "name",
+          "type": "string"
+        },
+        {
+          "name": "session_signer",
+          "type": "pubkey"
+        }
+      ]
+    },
+    {
+      "name": "delegate_match",
+      "discriminator": [
+        30,
+        116,
+        9,
+        69,
+        147,
+        61,
+        133,
+        238
+      ],
+      "accounts": [
+        {
+          "name": "host",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "buffer_game_match",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  98,
+                  117,
+                  102,
+                  102,
+                  101,
+                  114
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "game_match"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                157,
+                182,
+                175,
+                218,
+                131,
+                69,
+                156,
+                242,
+                184,
+                215,
+                57,
+                240,
+                251,
+                136,
+                72,
+                179,
+                225,
+                94,
+                157,
+                97,
+                223,
+                6,
+                36,
+                34,
+                114,
+                136,
+                96,
+                114,
+                172,
+                56,
+                89,
+                147
+              ]
+            }
+          }
+        },
+        {
+          "name": "delegation_record_game_match",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  100,
+                  101,
+                  108,
+                  101,
+                  103,
+                  97,
+                  116,
+                  105,
+                  111,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "game_match"
+              }
+            ],
+            "program": {
+              "kind": "account",
+              "path": "delegation_program"
+            }
+          }
+        },
+        {
+          "name": "delegation_metadata_game_match",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  100,
+                  101,
+                  108,
+                  101,
+                  103,
+                  97,
+                  116,
+                  105,
+                  111,
+                  110,
+                  45,
+                  109,
+                  101,
+                  116,
+                  97,
+                  100,
+                  97,
+                  116,
+                  97
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "game_match"
+              }
+            ],
+            "program": {
+              "kind": "account",
+              "path": "delegation_program"
+            }
+          }
+        },
+        {
+          "name": "game_match",
+          "writable": true
+        },
+        {
+          "name": "owner_program",
+          "address": "BceaWhVYrWhRZVzaoKubsurGbLuwkVaqfmJieLgzZvkr"
+        },
+        {
+          "name": "delegation_program",
+          "address": "DELeGGvXpWV2fqJUhqcF5ZSYMS4JTLjteaAMARRSaeSh"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "validator",
+          "type": {
+            "option": "pubkey"
+          }
+        }
+      ]
+    },
+    {
+      "name": "end_voting",
+      "docs": [
+        "Permissionless: anyone can end voting when timer expires"
+      ],
+      "discriminator": [
+        161,
+        71,
+        151,
+        11,
+        247,
+        132,
+        219,
+        142
+      ],
+      "accounts": [
+        {
+          "name": "game_match",
+          "writable": true
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "initialize_queue",
+      "discriminator": [
+        174,
+        102,
+        132,
+        232,
+        90,
+        202,
+        27,
+        20
+      ],
+      "accounts": [
+        {
+          "name": "payer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "match_queue",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  116,
+                  99,
+                  104,
+                  95,
+                  113,
+                  117,
+                  101,
+                  117,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "join_match",
+      "discriminator": [
+        244,
+        8,
+        47,
+        130,
+        192,
+        59,
+        179,
+        44
+      ],
+      "accounts": [
+        {
+          "name": "player",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "player_profile",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  108,
+                  97,
+                  121,
+                  101,
+                  114,
+                  95,
+                  112,
+                  114,
+                  111,
+                  102,
+                  105,
+                  108,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "player"
+              }
+            ]
+          }
+        },
+        {
+          "name": "game_match",
+          "writable": true
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "move_player",
+      "discriminator": [
+        17,
+        58,
+        68,
+        221,
+        186,
+        117,
+        140,
+        231
+      ],
+      "accounts": [
+        {
+          "name": "game_match",
+          "writable": true
+        },
+        {
+          "name": "session_signer",
+          "signer": true
+        }
+      ],
+      "args": [
+        {
+          "name": "x",
+          "type": "i16"
+        },
+        {
+          "name": "z",
+          "type": "i16"
+        }
+      ]
+    },
+    {
+      "name": "process_undelegation",
+      "discriminator": [
+        196,
+        28,
+        41,
+        206,
+        48,
+        37,
+        51,
+        167
+      ],
+      "accounts": [
+        {
+          "name": "base_account",
+          "writable": true
+        },
+        {
+          "name": "buffer"
+        },
+        {
+          "name": "payer",
+          "writable": true
+        },
+        {
+          "name": "system_program"
+        }
+      ],
+      "args": [
+        {
+          "name": "account_seeds",
+          "type": {
+            "vec": "bytes"
+          }
+        }
+      ]
+    },
+    {
+      "name": "report_body",
+      "discriminator": [
+        119,
+        225,
+        117,
+        190,
+        11,
+        129,
+        176,
+        142
+      ],
+      "accounts": [
+        {
+          "name": "game_match",
+          "writable": true
+        },
+        {
+          "name": "session_signer",
+          "signer": true
+        }
+      ],
+      "args": [
+        {
+          "name": "body_index",
+          "type": "u8"
+        }
+      ]
+    },
+    {
+      "name": "request_start_vrf",
+      "discriminator": [
+        242,
+        22,
+        29,
+        218,
+        94,
+        54,
+        155,
+        57
+      ],
+      "accounts": [
+        {
+          "name": "payer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "game_match",
+          "writable": true
+        },
+        {
+          "name": "oracle_queue",
+          "writable": true
+        },
+        {
+          "name": "program_identity",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  105,
+                  100,
+                  101,
+                  110,
+                  116,
+                  105,
+                  116,
+                  121
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "vrf_program",
+          "address": "Vrf1RNUjXmQGjmQrQLvJHs9SNkvDJEsRVFPkfSQUwGz"
+        },
+        {
+          "name": "slot_hashes",
+          "address": "SysvarS1otHashes111111111111111111111111111"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "rug_pull",
+      "discriminator": [
+        70,
+        110,
+        139,
+        192,
+        42,
+        31,
+        21,
+        126
+      ],
+      "accounts": [
+        {
+          "name": "game_match",
+          "writable": true
+        },
+        {
+          "name": "session_signer",
+          "signer": true
+        }
+      ],
+      "args": [
+        {
+          "name": "target_index",
+          "type": "u8"
+        }
+      ]
+    },
+    {
+      "name": "start_task",
+      "discriminator": [
+        188,
+        33,
+        243,
+        39,
+        149,
+        232,
+        14,
+        168
+      ],
+      "accounts": [
+        {
+          "name": "game_match",
+          "writable": true
+        },
+        {
+          "name": "session_signer",
+          "signer": true
+        }
+      ],
+      "args": [
+        {
+          "name": "task_index",
+          "type": "u8"
+        }
+      ]
+    },
+    {
+      "name": "undelegate_match",
+      "discriminator": [
+        142,
+        117,
+        126,
+        27,
+        242,
+        11,
+        103,
+        14
+      ],
+      "accounts": [
+        {
+          "name": "game_match",
+          "writable": true
+        },
+        {
+          "name": "session_signer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "magic_program",
+          "address": "Magic11111111111111111111111111111111111111"
+        },
+        {
+          "name": "magic_context",
+          "writable": true,
+          "address": "MagicContext1111111111111111111111111111111"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "update_profile",
+      "discriminator": [
+        98,
+        67,
+        99,
+        206,
+        86,
+        115,
+        175,
+        1
+      ],
+      "accounts": [
+        {
+          "name": "player",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "player_profile",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  108,
+                  97,
+                  121,
+                  101,
+                  114,
+                  95,
+                  112,
+                  114,
+                  111,
+                  102,
+                  105,
+                  108,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "player"
+              }
+            ]
+          }
+        }
+      ],
+      "args": [
+        {
+          "name": "name",
+          "type": {
+            "option": "string"
+          }
+        },
+        {
+          "name": "session_signer",
+          "type": {
+            "option": "pubkey"
+          }
+        }
+      ]
+    }
+  ],
+  "accounts": [
+    {
+      "name": "GameMatch",
+      "discriminator": [
+        87,
+        187,
+        102,
+        98,
+        236,
+        52,
+        127,
+        39
+      ]
+    },
+    {
+      "name": "MatchQueue",
+      "discriminator": [
+        186,
+        184,
+        159,
+        96,
+        38,
+        234,
+        164,
+        181
+      ]
+    },
+    {
+      "name": "PlayerProfile",
+      "discriminator": [
+        82,
+        226,
+        99,
+        87,
+        164,
+        130,
+        181,
+        80
+      ]
+    }
+  ],
+  "errors": [
+    {
+      "code": 6000,
+      "name": "NotInLobby",
+      "msg": "Game is not in lobby phase"
+    },
+    {
+      "code": 6001,
+      "name": "GameFull",
+      "msg": "Game is full (max 5 players)"
+    },
+    {
+      "code": 6002,
+      "name": "Unauthorized",
+      "msg": "Not authorized"
+    },
+    {
+      "code": 6003,
+      "name": "NotPlaying",
+      "msg": "Not in playing phase"
+    },
+    {
+      "code": 6004,
+      "name": "NotVoting",
+      "msg": "Not in voting phase"
+    },
+    {
+      "code": 6005,
+      "name": "PlayerDead",
+      "msg": "Player is dead"
+    },
+    {
+      "code": 6006,
+      "name": "NotScammer",
+      "msg": "Not the scammer"
+    },
+    {
+      "code": 6007,
+      "name": "RugCooldown",
+      "msg": "Rug cooldown active"
+    },
+    {
+      "code": 6008,
+      "name": "OutOfRange",
+      "msg": "Target out of range"
+    },
+    {
+      "code": 6009,
+      "name": "TargetNotDead",
+      "msg": "Target is not dead"
+    },
+    {
+      "code": 6010,
+      "name": "TargetAlreadyDead",
+      "msg": "Target is already dead"
+    },
+    {
+      "code": 6011,
+      "name": "AlreadyVoted",
+      "msg": "Already voted"
+    },
+    {
+      "code": 6012,
+      "name": "AlreadyCalledEmergency",
+      "msg": "Already called emergency meeting"
+    },
+    {
+      "code": 6013,
+      "name": "NotInMeetingRoom",
+      "msg": "Not in meeting room"
+    },
+    {
+      "code": 6014,
+      "name": "TaskAlreadyCompleted",
+      "msg": "Task already completed"
+    },
+    {
+      "code": 6015,
+      "name": "VotingTimerNotExpired",
+      "msg": "Voting timer not expired"
+    },
+    {
+      "code": 6016,
+      "name": "VrfNotFulfilled",
+      "msg": "VRF not fulfilled"
+    },
+    {
+      "code": 6017,
+      "name": "VrfAlreadyRequested",
+      "msg": "VRF already requested"
+    },
+    {
+      "code": 6018,
+      "name": "GameNotFull",
+      "msg": "Game not full yet"
+    },
+    {
+      "code": 6019,
+      "name": "InvalidPlayerIndex",
+      "msg": "Invalid player index"
+    },
+    {
+      "code": 6020,
+      "name": "InvalidTaskIndex",
+      "msg": "Invalid task index"
+    },
+    {
+      "code": 6021,
+      "name": "CannotRugScammer",
+      "msg": "Cannot rug the scammer"
+    },
+    {
+      "code": 6022,
+      "name": "NameTooLong",
+      "msg": "Name too long (max 16 chars)"
+    },
+    {
+      "code": 6023,
+      "name": "GameAlreadyEnded",
+      "msg": "Game already ended"
+    },
+    {
+      "code": 6024,
+      "name": "InvalidVoteTarget",
+      "msg": "Invalid vote target"
+    },
+    {
+      "code": 6025,
+      "name": "TaskNotStarted",
+      "msg": "Task not started yet"
+    },
+    {
+      "code": 6026,
+      "name": "TaskNotReady",
+      "msg": "Task duration not elapsed"
+    }
+  ],
+  "types": [
+    {
+      "name": "GameMatch",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "match_id",
+            "type": "u64"
+          },
+          {
+            "name": "host",
+            "type": "pubkey"
+          },
+          {
+            "name": "phase",
+            "type": {
+              "defined": {
+                "name": "GamePhase"
+              }
+            }
+          },
+          {
+            "name": "player_count",
+            "type": "u8"
+          },
+          {
+            "name": "winner",
+            "type": {
+              "defined": {
+                "name": "Winner"
+              }
+            }
+          },
+          {
+            "name": "meeting_start_slot",
+            "type": "u64"
+          },
+          {
+            "name": "meeting_reason",
+            "type": "string"
+          },
+          {
+            "name": "ejected_player_index",
+            "type": "i8"
+          },
+          {
+            "name": "last_rug_slot",
+            "type": "u64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "vrf_randomness",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "vrf_nonce",
+            "type": "u64"
+          },
+          {
+            "name": "vrf_status",
+            "type": {
+              "defined": {
+                "name": "VrfStatus"
+              }
+            }
+          },
+          {
+            "name": "players",
+            "type": {
+              "vec": {
+                "defined": {
+                  "name": "PlayerData"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "GamePhase",
+      "type": {
+        "kind": "enum",
+        "variants": [
+          {
+            "name": "Lobby"
+          },
+          {
+            "name": "Playing"
+          },
+          {
+            "name": "Voting"
+          },
+          {
+            "name": "Ended"
+          }
+        ]
+      }
+    },
+    {
+      "name": "MatchQueue",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "current_match_id",
+            "type": "u64"
+          },
+          {
+            "name": "next_match_id",
+            "type": "u64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "PlayerData",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "wallet",
+            "type": "pubkey"
+          },
+          {
+            "name": "session_signer",
+            "type": "pubkey"
+          },
+          {
+            "name": "color_index",
+            "type": "u8"
+          },
+          {
+            "name": "name",
+            "type": "string"
+          },
+          {
+            "name": "role",
+            "type": {
+              "defined": {
+                "name": "PlayerRole"
+              }
+            }
+          },
+          {
+            "name": "is_alive",
+            "type": "bool"
+          },
+          {
+            "name": "x",
+            "type": "i16"
+          },
+          {
+            "name": "z",
+            "type": "i16"
+          },
+          {
+            "name": "facing",
+            "type": "i16"
+          },
+          {
+            "name": "has_voted",
+            "type": "bool"
+          },
+          {
+            "name": "has_called_emergency",
+            "type": "bool"
+          },
+          {
+            "name": "voted_for",
+            "type": "i8"
+          },
+          {
+            "name": "tasks",
+            "type": {
+              "vec": {
+                "defined": {
+                  "name": "TaskData"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "PlayerProfile",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "wallet",
+            "type": "pubkey"
+          },
+          {
+            "name": "session_signer",
+            "type": "pubkey"
+          },
+          {
+            "name": "name",
+            "type": "string"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "PlayerRole",
+      "type": {
+        "kind": "enum",
+        "variants": [
+          {
+            "name": "Unassigned"
+          },
+          {
+            "name": "Fren"
+          },
+          {
+            "name": "Scammer"
+          }
+        ]
+      }
+    },
+    {
+      "name": "TaskData",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "task_index",
+            "type": "u8"
+          },
+          {
+            "name": "completed",
+            "type": "bool"
+          },
+          {
+            "name": "started_slot",
+            "type": "u64"
+          },
+          {
+            "name": "x",
+            "type": "i16"
+          },
+          {
+            "name": "z",
+            "type": "i16"
+          }
+        ]
+      }
+    },
+    {
+      "name": "VrfStatus",
+      "type": {
+        "kind": "enum",
+        "variants": [
+          {
+            "name": "None"
+          },
+          {
+            "name": "Requested"
+          },
+          {
+            "name": "Fulfilled"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Winner",
+      "type": {
+        "kind": "enum",
+        "variants": [
+          {
+            "name": "None"
+          },
+          {
+            "name": "Frens"
+          },
+          {
+            "name": "Scammer"
+          }
+        ]
+      }
+    }
+  ]
+}
