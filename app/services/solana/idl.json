@@ -308,7 +308,7 @@
       ],
       "accounts": [
         {
-          "name": "host",
+          "name": "payer",
           "writable": true,
           "signer": true
         },
@@ -471,9 +471,6 @@
     },
     {
       "name": "end_voting",
-      "docs": [
-        "Permissionless: anyone can end voting when timer expires"
-      ],
       "discriminator": [
         161,
         71,
@@ -1090,6 +1087,31 @@
       "code": 6026,
       "name": "TaskNotReady",
       "msg": "Task duration not elapsed"
+    },
+    {
+      "code": 6027,
+      "name": "PlayerNotInRoom",
+      "msg": "Player not found in room"
+    },
+    {
+      "code": 6028,
+      "name": "RoomFull",
+      "msg": "Room is full"
+    },
+    {
+      "code": 6029,
+      "name": "NotInSameRoom",
+      "msg": "Not in the same room as target"
+    },
+    {
+      "code": 6030,
+      "name": "SecretWalletMismatch",
+      "msg": "Player secret wallet mismatch"
+    },
+    {
+      "code": 6031,
+      "name": "MatchIdMismatch",
+      "msg": "Match ID mismatch"
     }
   ],
   "types": [
@@ -1222,6 +1244,9 @@
     },
     {
       "name": "PlayerData",
+      "docs": [
+        "Legacy: all player data in GameMatch (used without per-enabled)"
+      ],
       "type": {
         "kind": "struct",
         "fields": [

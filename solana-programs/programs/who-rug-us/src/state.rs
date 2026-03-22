@@ -6,6 +6,9 @@ pub const PLAYER_PROFILE_SEED: &[u8] = b"player_profile";
 pub const MAX_PLAYERS: usize = 5;
 pub const TASKS_PER_PLAYER: usize = 4;
 
+#[cfg(feature = "per-enabled")]
+pub const PLAYER_SECRET_SEED: &[u8] = b"player_secret";
+
 // --- Enums ---
 
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, PartialEq, Eq, Debug, InitSpace)]
@@ -48,6 +51,8 @@ pub struct TaskData {
     pub z: i16,
 }
 
+/// Legacy: all player data in GameMatch (used without per-enabled)
+#[cfg(not(feature = "per-enabled"))]
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, Debug, InitSpace)]
 pub struct PlayerData {
     pub wallet: Pubkey,
@@ -65,6 +70,23 @@ pub struct PlayerData {
     pub voted_for: i8,
     #[max_len(4)]
     pub tasks: Vec<TaskData>,
+}
+
+/// PER: public player data in GameMatch — positions public, private fields in PlayerSecret
+#[cfg(feature = "per-enabled")]
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Debug, InitSpace)]
+pub struct PublicPlayerData {
+    pub wallet: Pubkey,
+    pub session_signer: Pubkey,
+    pub color_index: u8,
+    #[max_len(16)]
+    pub name: String,
+    pub is_alive: bool,
+    pub x: i16,
+    pub z: i16,
+    pub facing: i16,
+    pub has_voted: bool,
+    pub has_called_emergency: bool,
 }
 
 // --- Accounts ---
@@ -108,6 +130,25 @@ pub struct GameMatch {
     pub vrf_status: VrfStatus,
 
     // Players (max 5)
+    #[cfg(not(feature = "per-enabled"))]
     #[max_len(5)]
     pub players: Vec<PlayerData>,
+
+    #[cfg(feature = "per-enabled")]
+    #[max_len(5)]
+    pub players: Vec<PublicPlayerData>,
+}
+
+/// PER-only: private per-player state
+#[cfg(feature = "per-enabled")]
+#[account]
+#[derive(InitSpace)]
+pub struct PlayerSecret {
+    pub match_id: u64,
+    pub wallet: Pubkey,
+    pub role: PlayerRole,
+    pub voted_for: i8,
+    #[max_len(4)]
+    pub tasks: Vec<TaskData>,
+    pub bump: u8,
 }

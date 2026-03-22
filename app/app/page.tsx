@@ -41,11 +41,8 @@ export default function Home() {
         if (profile) {
           setProfileExists(true);
           setPlayerName(profile.name);
-          // For real wallets, try loading session signer from localStorage
-          if (!isBurner) {
-            const stored = loadSessionSignerFromStorage();
-            if (stored) setReadySigner(stored);
-          }
+          const stored = loadSessionSignerFromStorage();
+          if (stored) setReadySigner(stored);
         }
         setProfileChecked(true);
       })
@@ -81,18 +78,20 @@ export default function Home() {
       setCreatingProfile(true);
       try {
         const kp = Keypair.generate();
-        const tx = new Transaction().add(
-          SystemProgram.transfer({
-            fromPubkey: publicKey,
-            toPubkey: kp.publicKey,
-            lamports: 50_000_000,
-          })
-        );
+
+        // Fund session signer + update on-chain profile with new session key
+        const fundIx = SystemProgram.transfer({
+          fromPubkey: publicKey,
+          toPubkey: kp.publicKey,
+          lamports: 50_000_000,
+        });
+        const updateIx = await actions.buildUpdateProfileIx(undefined, kp.publicKey);
+        const tx = new Transaction().add(fundIx);
+        if (updateIx) tx.add(updateIx);
+
         const sig = await sendTransaction(tx, baseConnection);
         await baseConnection.confirmTransaction(sig, "confirmed");
-        if (!isBurner) {
-          saveSessionSignerToStorage(kp);
-        }
+        saveSessionSignerToStorage(kp);
         setReadySigner(kp);
       } catch (e) {
         console.error("Failed to fund session:", e);
@@ -159,10 +158,7 @@ export default function Home() {
       const sig = await sendTransaction(tx, baseConnection);
       await baseConnection.confirmTransaction(sig, "confirmed");
 
-      // Only persist for real wallets
-      if (!isBurner) {
-        saveSessionSignerToStorage(signer);
-      }
+      saveSessionSignerToStorage(signer);
 
       setReadySigner(signer);
       setProfileExists(true);
@@ -224,7 +220,7 @@ export default function Home() {
               borderRadius: "8px",
             }}
           />
-          {isLocalnet && (
+          {process.env.NEXT_PUBLIC_SHOW_BURNER === "true" && (
             <button
               onClick={handleCreateBurner}
               disabled={creatingBurner}

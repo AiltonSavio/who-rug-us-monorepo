@@ -25,10 +25,10 @@ const MEETING_ROOM: FurniturePlacement[] = [
   { category: "Chairs", name: "Office_Chair_White_02", position: [-2.5, 0, 0], rotation: [0, Math.PI / 2, 0] },
   { category: "Chairs", name: "Office_Chair_White_02", position: [0, 0, 2.5], rotation: [0, Math.PI, 0] },
   { category: "Chairs", name: "Office_Chair_White_02", position: [0, 0, -2.5] },
-  { category: "Chairs", name: "Office_Chair_White_02", position: [1.8, 0, 1.8], rotation: [0, (-3 * Math.PI) / 4, 0] },
-  { category: "Chairs", name: "Office_Chair_White_02", position: [-1.8, 0, 1.8], rotation: [0, (3 * Math.PI) / 4, 0] },
-  { category: "Chairs", name: "Office_Chair_White_02", position: [1.8, 0, -1.8], rotation: [0, -Math.PI / 4, 0] },
-  { category: "Chairs", name: "Office_Chair_White_02", position: [-1.8, 0, -1.8], rotation: [0, Math.PI / 4, 0] },
+  { category: "Chairs", name: "Office_Chair_White_02", position: [2.3, 0, 2.3], rotation: [0, (-3 * Math.PI) / 4, 0] },
+  { category: "Chairs", name: "Office_Chair_White_02", position: [-2.3, 0, 2.3], rotation: [0, (3 * Math.PI) / 4, 0] },
+  { category: "Chairs", name: "Office_Chair_White_02", position: [2.3, 0, -2.3], rotation: [0, -Math.PI / 4, 0] },
+  { category: "Chairs", name: "Office_Chair_White_02", position: [-2.3, 0, -2.3], rotation: [0, Math.PI / 4, 0] },
   // TVs mounted on octagon walls
   // North (top) wall
   { category: "Misc", subcategory: "Electronics", name: "Office_Misc_TV_Wall_02", position: [0, 0.4, -10.3] },
@@ -59,20 +59,20 @@ const DEFI_ROOM: FurniturePlacement[] = [
   // Workstation desks
   { category: "Tables", name: "Office_Table_White_3x1_01", position: [-2, 0, -2.5] },
   { category: "Tables", name: "Office_Table_White_3x1_02", position: [2, 0, -2.5] },
-  // PCs (trading terminals)
-  { category: "Misc", subcategory: "Electronics", name: "Office_Misc_PC_01", position: [-3, 0, -2.5] },
-  { category: "Misc", subcategory: "Electronics", name: "Office_Misc_PC_02", position: [-1, 0, -2.5] },
-  { category: "Misc", subcategory: "Electronics", name: "Office_Misc_PC_01", position: [1, 0, -2.5] },
-  { category: "Misc", subcategory: "Electronics", name: "Office_Misc_PC_02", position: [3, 0, -2.5] },
+  // PCs (trading terminals) — on top of desks
+  { category: "Misc", subcategory: "Electronics", name: "Office_Misc_PC_01", position: [-3, 1.1, -2.5] },
+  { category: "Misc", subcategory: "Electronics", name: "Office_Misc_PC_02", position: [-1, 1.1, -2.5] },
+  { category: "Misc", subcategory: "Electronics", name: "Office_Misc_PC_01", position: [1, 1.1, -2.5] },
+  { category: "Misc", subcategory: "Electronics", name: "Office_Misc_PC_02", position: [3, 1.1, -2.5] },
   // Chairs at desks
   { category: "Chairs", name: "Office_Chair_Brown_03", position: [-3, 0, -1], rotation: [0, Math.PI, 0] },
   { category: "Chairs", name: "Office_Chair_Brown_04", position: [-1, 0, -1], rotation: [0, Math.PI, 0] },
   { category: "Chairs", name: "Office_Chair_Brown_03", position: [1, 0, -1], rotation: [0, Math.PI, 0] },
   { category: "Chairs", name: "Office_Chair_Brown_04", position: [3, 0, -1], rotation: [0, Math.PI, 0] },
   // Trading charts on walls (TVs)
-  { category: "Misc", subcategory: "Electronics", name: "Office_Misc_TV_Wall_01", position: [-3.5, 0, -3.8] },
-  { category: "Misc", subcategory: "Electronics", name: "Office_Misc_TV_Wall_03", position: [0, 0, -3.8] },
-  { category: "Misc", subcategory: "Electronics", name: "Office_Misc_TV_Wall_02", position: [3.5, 0, -3.8] },
+  { category: "Misc", subcategory: "Electronics", name: "Office_Misc_TV_Wall_01", position: [-3.5, 0.5, -6.2] },
+  { category: "Misc", subcategory: "Electronics", name: "Office_Misc_TV_Wall_03", position: [0, 0.5, -6.2] },
+  { category: "Misc", subcategory: "Electronics", name: "Office_Misc_TV_Wall_02", position: [3.5, 0.5, -6.2] },
   // Plants
   { category: "Misc", name: "Office_Misc_Plant_02", position: [-3.5, 0, 3] },
   { category: "Misc", name: "Office_Misc_Plant_03", position: [3.5, 0, 3] },
@@ -89,13 +89,13 @@ const STAKING_VAULT: FurniturePlacement[] = [
   { category: "Misc", name: "Office_Misc_Cabinet_02", position: [-2.5, 0, 2] },
   // Validator computers
   { category: "Tables", name: "Office_Table_Brown_2x1_01", position: [1, 0, -2] },
-  { category: "Misc", subcategory: "Electronics", name: "Office_Misc_PC_01", position: [0.5, 0, -2] },
-  { category: "Misc", subcategory: "Electronics", name: "Office_Misc_PC_02", position: [1.5, 0, -2] },
+  { category: "Misc", subcategory: "Electronics", name: "Office_Misc_PC_01", position: [0.5, 1.1, -2] },
+  { category: "Misc", subcategory: "Electronics", name: "Office_Misc_PC_02", position: [1.5, 1.1, -2] },
   { category: "Chairs", name: "Office_Chair_Black_01", position: [1, 0, -0.5], rotation: [0, Math.PI, 0] },
   // Second workstation
   { category: "Tables", name: "Office_Table_Brown_2x1_02", position: [1, 0, 2] },
-  { category: "Misc", subcategory: "Electronics", name: "Office_Misc_PC_01", position: [1, 0, 2] },
-  { category: "Chairs", name: "Office_Chair_Black_02", position: [1, 0, 3.2] },
+  { category: "Misc", subcategory: "Electronics", name: "Office_Misc_PC_01", position: [1, 1.1, 2] },
+  { category: "Chairs", name: "Office_Chair_Black_02", position: [1, 0, 3.2], rotation: [0, Math.PI, 0] },
 ];
 
 // --- Arcade / PlaySolana (yellow) ---
@@ -125,18 +125,18 @@ const MEMECOIN_LAB: FurniturePlacement[] = [
   { category: "Tables", name: "Office_Table_Brown_1x1_02", position: [1.5, 0, -1], rotation: [0, -0.5, 0] },
   { category: "Tables", name: "Office_Table_Coffee_01_Black", position: [0, 0, 1.5], rotation: [0, 0.7, 0] },
   // PCs scattered
-  { category: "Misc", subcategory: "Electronics", name: "Office_Misc_PC_01", position: [-2, 0, -2] },
-  { category: "Misc", subcategory: "Electronics", name: "Office_Misc_PC_02", position: [1.5, 0, -1] },
+  { category: "Misc", subcategory: "Electronics", name: "Office_Misc_PC_01", position: [-2, 1.1, -2] },
+  { category: "Misc", subcategory: "Electronics", name: "Office_Misc_PC_02", position: [1.5, 1.1, -1] },
   // Trading charts / whiteboards (meme plans)
-  { category: "Misc", name: "Office_Misc_Whiteboard_01", position: [0, 0, -3.5] },
-  { category: "Misc", name: "Office_Misc_Whiteboard_02", position: [3.2, 0, 0] },
+  { category: "Misc", name: "Office_Misc_Whiteboard_01", position: [-3.5, 0.5, -4.3] },
+  { category: "Misc", name: "Office_Misc_Whiteboard_02", position: [3.5, 0.5, -4.3] },
   // Papers and chaos
   { category: "Misc", name: "Office_Misc_Papers", position: [-1, 0, -1.5] },
   { category: "Misc", name: "Office_Misc_Notepad", position: [2, 0, 0] },
   { category: "Misc", name: "Office_Misc_Notebook", position: [-2.5, 0, 1] },
   // Corkboard with meme ideas
-  { category: "Misc", name: "Office_Misc_Wall_Corkboard_01", position: [-3.2, 0, -2] },
-  { category: "Misc", name: "Office_Misc_Wall_Corkboard_02", position: [-3.2, 0, 1] },
+  { category: "Misc", name: "Office_Misc_Wall_Corkboard_01", position: [-1.5, 0.8, 1], rotation: [-Math.PI / 2, 0, 0] },
+  { category: "Misc", name: "Office_Misc_Wall_Corkboard_02", position: [1.5, 0.8, 1], rotation: [-Math.PI / 2, 0, 0] },
   // Chairs at random angles
   { category: "Chairs", name: "Office_Chair_Brown_01", position: [-1, 0, -0.5], rotation: [0, 0.8, 0] },
   { category: "Chairs", name: "Office_Chair_Brown_02", position: [2.5, 0, 1], rotation: [0, -1.2, 0] },
@@ -163,8 +163,8 @@ const NFT_GALLERY: FurniturePlacement[] = [
   { category: "Misc", name: "Office_Misc_Plant_01", position: [-3, 0, -3] },
   { category: "Misc", name: "Office_Misc_Plant_02", position: [3, 0, -3] },
   { category: "Misc", name: "Office_Misc_Plant_03", position: [0, 0, 3] },
-  // Wall TV (digital art display)
-  { category: "Misc", subcategory: "Electronics", name: "Office_Misc_TV_Wall_01", position: [0, 0, 3.5] },
+  // TV with stand on display table
+  { category: "Misc", subcategory: "Electronics", name: "Office_Misc_TV_Stand_01", position: [0, 0.4, 1.6] },
 ];
 
 // --- Rollup Engine / MagicBlock (green, datacenter) ---
@@ -178,13 +178,13 @@ const ROLLUP_ENGINE: FurniturePlacement[] = [
   { category: "Misc", name: "Office_Misc_Cabinet_02", position: [3, 0, 1.5] },
   // Main terminal
   { category: "Tables", name: "Office_Table_White_2x1_01", position: [0, 0, 0] },
-  { category: "Misc", subcategory: "Electronics", name: "Office_Misc_PC_01", position: [-0.5, 0, 0] },
-  { category: "Misc", subcategory: "Electronics", name: "Office_Misc_PC_02", position: [0.5, 0, 0] },
+  { category: "Misc", subcategory: "Electronics", name: "Office_Misc_PC_01", position: [-0.5, 1.1, 0] },
+  { category: "Misc", subcategory: "Electronics", name: "Office_Misc_PC_02", position: [0.5, 1.1, 0] },
   { category: "Chairs", name: "Office_Chair_Black_01", position: [0, 0, 1.5], rotation: [0, Math.PI, 0] },
   // Graphs on wall
-  { category: "Misc", name: "Office_Misc_Wall_Graph", position: [0, 0, -3.5] },
-  { category: "Misc", subcategory: "Electronics", name: "Office_Misc_TV_Wall_02", position: [-2, 0, -3.5] },
-  { category: "Misc", subcategory: "Electronics", name: "Office_Misc_TV_Wall_03", position: [2, 0, -3.5] },
+  { category: "Misc", name: "Office_Misc_Wall_Graph", position: [4.3, 0.5, 0], rotation: [0, -Math.PI / 2, 0] },
+  { category: "Misc", subcategory: "Electronics", name: "Office_Misc_TV_Wall_02", position: [-3, 0.5, -4.3] },
+  { category: "Misc", subcategory: "Electronics", name: "Office_Misc_TV_Wall_03", position: [3, 0.5, -4.3] },
   // Printer
   { category: "Misc", subcategory: "Electronics", name: "Office_Misc_Printer", position: [3, 0, 3] },
 ];

@@ -17,162 +17,189 @@ use state::*;
 declare_id!("BceaWhVYrWhRZVzaoKubsurGbLuwkVaqfmJieLgzZvkr");
 
 fn local_delegate_config(validator: Option<Pubkey>) -> DelegateConfig {
-    DelegateConfig {
-        validator,
-        ..DelegateConfig::default()
-    }
+    DelegateConfig { validator, ..DelegateConfig::default() }
 }
 
-/// Simple XorShift PRNG for deterministic randomness from VRF seed
-struct Rng {
-    state: u64,
-}
-
+struct Rng { state: u64 }
 impl Rng {
     fn new(seed: &[u8; 32]) -> Self {
         let mut s: u64 = 0;
-        for i in 0..8 {
-            s |= (seed[i] as u64) << (i * 8);
-        }
-        if s == 0 {
-            s = 1;
-        }
+        for i in 0..8 { s |= (seed[i] as u64) << (i * 8); }
+        if s == 0 { s = 1; }
         Rng { state: s }
     }
-
     fn next(&mut self) -> u64 {
         self.state ^= self.state << 13;
         self.state ^= self.state >> 7;
         self.state ^= self.state << 17;
         self.state
     }
-
-    fn next_range(&mut self, max: u64) -> u64 {
-        self.next() % max
-    }
+    fn next_range(&mut self, max: u64) -> u64 { self.next() % max }
 }
 
-/// Check win conditions; returns true if game ended.
-fn check_win_conditions(game_match: &mut GameMatch) -> bool {
-    if game_match.phase == GamePhase::Ended {
-        return true;
+// ============================================================================
+// LEGACY MODE (no PER)
+// ============================================================================
+#[cfg(not(feature = "per-enabled"))]
+mod legacy {
+    use super::*;
+
+    pub fn check_win_conditions(gm: &mut GameMatch) -> bool {
+        if gm.phase == GamePhase::Ended { return true; }
+        let (mut af, mut as_) = (0u8, 0u8);
+        for p in &gm.players {
+            if p.is_alive { match p.role { PlayerRole::Scammer => as_ += 1, PlayerRole::Fren => af += 1, _ => {} } }
+        }
+        if as_ == 0 { gm.phase = GamePhase::Ended; gm.winner = Winner::Frens; return true; }
+        if as_ >= af { gm.phase = GamePhase::Ended; gm.winner = Winner::Scammer; return true; }
+        let (mut t, mut d) = (0u32, 0u32);
+        for p in &gm.players {
+            if p.role == PlayerRole::Fren { t += p.tasks.len() as u32; d += p.tasks.iter().filter(|t| t.completed).count() as u32; }
+        }
+        if t > 0 && d == t { gm.phase = GamePhase::Ended; gm.winner = Winner::Frens; return true; }
+        false
     }
 
-    let mut alive_frens: u8 = 0;
-    let mut alive_scammers: u8 = 0;
+    pub fn seat_players(gm: &mut GameMatch) {
+        let mut si = 0usize;
+        for p in gm.players.iter_mut() {
+            if p.is_alive && si < SEATS.len() { p.x = SEATS[si].0; p.z = SEATS[si].1; p.facing = SEATS[si].2; si += 1; }
+        }
+    }
 
-    for p in &game_match.players {
-        if p.is_alive {
-            match p.role {
-                PlayerRole::Scammer => alive_scammers += 1,
-                PlayerRole::Fren => alive_frens += 1,
-                _ => {}
+    pub fn resolve_voting(gm: &mut GameMatch) {
+        let alive = gm.players.iter().filter(|p| p.is_alive).count();
+        let maj: u8 = if alive <= 3 { 2 } else { 3 };
+        let mut vc = [0u8; MAX_PLAYERS + 1];
+        for p in &gm.players { if p.is_alive && p.has_voted && p.voted_for >= 0 { let t = p.voted_for as usize; if t < vc.len() { vc[t] += 1; } } }
+        let (mut mx, mut ej, mut tie) = (0u8, -1i8, false);
+        for i in 0..MAX_PLAYERS {
+            if vc[i] > mx { mx = vc[i]; ej = i as i8; tie = false; }
+            else if vc[i] == mx && mx > 0 { tie = true; }
+        }
+        if !tie && ej >= 0 && mx >= maj { let idx = ej as usize; if idx < gm.players.len() { gm.players[idx].is_alive = false; gm.ejected_player_index = ej; } }
+        else { gm.ejected_player_index = -1; }
+        if !check_win_conditions(gm) { seat_players(gm); gm.phase = GamePhase::Playing; }
+    }
+
+    pub fn assign_roles_and_tasks(gm: &mut GameMatch, seed: &[u8; 32]) {
+        let mut rng = Rng::new(seed);
+        let si = rng.next_range(gm.player_count as u64) as usize;
+        for (i, p) in gm.players.iter_mut().enumerate() { p.role = if i == si { PlayerRole::Scammer } else { PlayerRole::Fren }; p.is_alive = true; }
+        for p in gm.players.iter_mut() {
+            let mut ti: [u8; 18] = [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17];
+            for i in (1..18).rev() { let j = rng.next_range((i+1) as u64) as usize; ti.swap(i, j); }
+            p.tasks.clear(); let mut rc = [0u8; 6]; let mut a = 0u8;
+            for &t in &ti {
+                if a >= TASKS_PER_PLAYER as u8 { break; }
+                let (tid, ri) = TASKS[t as usize];
+                if rc[ri as usize] < 2 {
+                    let r = ROOM_DATA[ri as usize]; let c = rng.next_range(4) as usize;
+                    let ox: i16 = if c % 2 == 0 { -1 } else { 1 }; let oz: i16 = if c < 2 { -1 } else { 1 };
+                    p.tasks.push(TaskData { task_index: tid, completed: false, started_slot: 0, x: r.0 + ox*(r.2-15), z: r.1 + oz*(r.3-15) });
+                    rc[ri as usize] += 1; a += 1;
+                }
             }
         }
+        gm.phase = GamePhase::Playing; seat_players(gm);
     }
 
-    // Scammer eliminated
-    if alive_scammers == 0 {
-        game_match.phase = GamePhase::Ended;
-        game_match.winner = Winner::Frens;
-        return true;
-    }
-
-    // Scammer outnumbers frens
-    if alive_scammers >= alive_frens {
-        game_match.phase = GamePhase::Ended;
-        game_match.winner = Winner::Scammer;
-        return true;
-    }
-
-    // All fren tasks complete
-    let mut total_fren_tasks: u32 = 0;
-    let mut completed_fren_tasks: u32 = 0;
-    for p in &game_match.players {
-        if p.role == PlayerRole::Fren {
-            total_fren_tasks += p.tasks.len() as u32;
-            completed_fren_tasks += p.tasks.iter().filter(|t| t.completed).count() as u32;
-        }
-    }
-    if total_fren_tasks > 0 && completed_fren_tasks == total_fren_tasks {
-        game_match.phase = GamePhase::Ended;
-        game_match.winner = Winner::Frens;
-        return true;
-    }
-
-    false
-}
-
-/// Seat alive players around the meeting table
-fn seat_players(game_match: &mut GameMatch) {
-    let mut seat_idx: usize = 0;
-    for p in game_match.players.iter_mut() {
-        if p.is_alive && seat_idx < SEATS.len() {
-            p.x = SEATS[seat_idx].0;
-            p.z = SEATS[seat_idx].1;
-            p.facing = SEATS[seat_idx].2;
-            seat_idx += 1;
-        }
+    pub fn start_meeting(gm: &mut GameMatch, reason: String) -> Result<()> {
+        let clock = Clock::get()?;
+        gm.phase = GamePhase::Voting; gm.meeting_reason = reason; gm.meeting_start_slot = clock.slot; gm.ejected_player_index = -1;
+        for p in gm.players.iter_mut() { p.has_voted = false; p.voted_for = -1; }
+        seat_players(gm); Ok(())
     }
 }
 
-/// Find player index by session signer
-fn find_player_by_session(game_match: &GameMatch, signer: &Pubkey) -> Result<usize> {
-    game_match
-        .players
-        .iter()
-        .position(|p| p.session_signer == *signer)
+// ============================================================================
+// PER MODE
+// ============================================================================
+#[cfg(feature = "per-enabled")]
+mod per {
+    use super::*;
+
+    pub fn check_win_conditions(gm: &mut GameMatch, secrets: &[&Account<PlayerSecret>]) -> bool {
+        if gm.phase == GamePhase::Ended { return true; }
+        let (mut af, mut as_) = (0u8, 0u8);
+        for (i, p) in gm.players.iter().enumerate() {
+            if p.is_alive && i < secrets.len() { match secrets[i].role { PlayerRole::Scammer => as_ += 1, PlayerRole::Fren => af += 1, _ => {} } }
+        }
+        if as_ == 0 { gm.phase = GamePhase::Ended; gm.winner = Winner::Frens; return true; }
+        if as_ >= af { gm.phase = GamePhase::Ended; gm.winner = Winner::Scammer; return true; }
+        let (mut t, mut d) = (0u32, 0u32);
+        for (i, _) in gm.players.iter().enumerate() {
+            if i < secrets.len() && secrets[i].role == PlayerRole::Fren {
+                t += secrets[i].tasks.len() as u32; d += secrets[i].tasks.iter().filter(|t| t.completed).count() as u32;
+            }
+        }
+        if t > 0 && d == t { gm.phase = GamePhase::Ended; gm.winner = Winner::Frens; return true; }
+        false
+    }
+
+    pub fn seat_players(gm: &mut GameMatch) {
+        let mut si = 0usize;
+        for p in gm.players.iter_mut() {
+            if p.is_alive && si < SEATS.len() { p.x = SEATS[si].0; p.z = SEATS[si].1; p.facing = SEATS[si].2; si += 1; }
+        }
+    }
+
+    pub fn resolve_voting(gm: &mut GameMatch, secrets: &mut [&mut Account<PlayerSecret>]) {
+        let alive = gm.players.iter().filter(|p| p.is_alive).count();
+        let maj: u8 = if alive <= 3 { 2 } else { 3 };
+        let mut vc = [0u8; MAX_PLAYERS + 1];
+        for (i, p) in gm.players.iter().enumerate() {
+            if p.is_alive && p.has_voted && i < secrets.len() {
+                let v = secrets[i].voted_for; if v >= 0 { let t = v as usize; if t < vc.len() { vc[t] += 1; } }
+            }
+        }
+        let (mut mx, mut ej, mut tie) = (0u8, -1i8, false);
+        for i in 0..MAX_PLAYERS {
+            if vc[i] > mx { mx = vc[i]; ej = i as i8; tie = false; }
+            else if vc[i] == mx && mx > 0 { tie = true; }
+        }
+        if !tie && ej >= 0 && mx >= maj { let idx = ej as usize; if idx < gm.players.len() { gm.players[idx].is_alive = false; gm.ejected_player_index = ej; } }
+        else { gm.ejected_player_index = -1; }
+        for ps in secrets.iter_mut() { ps.voted_for = -1; }
+        for p in gm.players.iter_mut() { p.has_voted = false; }
+        let sr: Vec<&Account<PlayerSecret>> = secrets.iter().map(|s| &**s).collect();
+        if !check_win_conditions(gm, &sr) { seat_players(gm); gm.phase = GamePhase::Playing; }
+    }
+
+    pub fn assign_roles_and_tasks(gm: &mut GameMatch, secrets: &mut [&mut Account<PlayerSecret>], seed: &[u8; 32]) {
+        let mut rng = Rng::new(seed);
+        let si = rng.next_range(gm.player_count as u64) as usize;
+        for (i, s) in secrets.iter_mut().enumerate() { s.role = if i == si { PlayerRole::Scammer } else { PlayerRole::Fren }; }
+        for p in gm.players.iter_mut() { p.is_alive = true; }
+        for s in secrets.iter_mut() {
+            let mut ti: [u8; 18] = [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17];
+            for i in (1..18).rev() { let j = rng.next_range((i+1) as u64) as usize; ti.swap(i, j); }
+            s.tasks.clear(); let mut rc = [0u8; 6]; let mut a = 0u8;
+            for &t in &ti {
+                if a >= TASKS_PER_PLAYER as u8 { break; }
+                let (tid, ri) = TASKS[t as usize];
+                if rc[ri as usize] < 2 {
+                    let r = ROOM_DATA[ri as usize]; let c = rng.next_range(4) as usize;
+                    let ox: i16 = if c % 2 == 0 { -1 } else { 1 }; let oz: i16 = if c < 2 { -1 } else { 1 };
+                    s.tasks.push(TaskData { task_index: tid, completed: false, started_slot: 0, x: r.0 + ox*(r.2-15), z: r.1 + oz*(r.3-15) });
+                    rc[ri as usize] += 1; a += 1;
+                }
+            }
+        }
+        gm.phase = GamePhase::Playing; seat_players(gm);
+    }
+
+    pub fn start_meeting(gm: &mut GameMatch, reason: String) -> Result<()> {
+        let clock = Clock::get()?;
+        gm.phase = GamePhase::Voting; gm.meeting_reason = reason; gm.meeting_start_slot = clock.slot; gm.ejected_player_index = -1;
+        for p in gm.players.iter_mut() { p.has_voted = false; }
+        seat_players(gm); Ok(())
+    }
+}
+
+fn find_player_by_session(gm: &GameMatch, signer: &Pubkey) -> Result<usize> {
+    gm.players.iter().position(|p| p.session_signer == *signer)
         .ok_or_else(|| WhoRugUsError::Unauthorized.into())
-}
-
-/// Resolve voting: tally votes, eject if majority
-fn resolve_voting(game_match: &mut GameMatch) {
-    let alive_count = game_match.players.iter().filter(|p| p.is_alive).count();
-    let majority_needed: u8 = if alive_count <= 3 { 2 } else { 3 };
-
-    // Count votes per target
-    let mut vote_counts = [0u8; MAX_PLAYERS + 1]; // index 0..4 = players, 5 = skip
-    for p in &game_match.players {
-        if p.is_alive && p.has_voted && p.voted_for >= 0 {
-            let target = p.voted_for as usize;
-            if target < vote_counts.len() {
-                vote_counts[target] += 1;
-            }
-        }
-    }
-
-    // Find max votes (excluding skip = index 5)
-    let mut max_votes: u8 = 0;
-    let mut ejected_idx: i8 = -1;
-    let mut tie = false;
-
-    for i in 0..MAX_PLAYERS {
-        if vote_counts[i] > max_votes {
-            max_votes = vote_counts[i];
-            ejected_idx = i as i8;
-            tie = false;
-        } else if vote_counts[i] == max_votes && max_votes > 0 {
-            tie = true;
-        }
-    }
-
-    let has_majority = !tie && ejected_idx >= 0 && max_votes >= majority_needed;
-
-    if has_majority {
-        let idx = ejected_idx as usize;
-        if idx < game_match.players.len() {
-            game_match.players[idx].is_alive = false;
-            game_match.ejected_player_index = ejected_idx;
-        }
-    } else {
-        game_match.ejected_player_index = -1;
-    }
-
-    // Check win conditions; if no win, return to playing
-    if !check_win_conditions(game_match) {
-        seat_players(game_match);
-        game_match.phase = GamePhase::Playing;
-    }
 }
 
 // ============================================================================
@@ -184,614 +211,590 @@ fn resolve_voting(game_match: &mut GameMatch) {
 pub mod who_rug_us {
     use super::*;
 
-    // --- Queue Management ---
+    // === SHARED ===
 
     pub fn initialize_queue(ctx: Context<InitializeQueue>) -> Result<()> {
-        let queue = &mut ctx.accounts.match_queue;
-        queue.current_match_id = 0;
-        queue.next_match_id = 1;
-        queue.bump = ctx.bumps.match_queue;
-        Ok(())
+        let q = &mut ctx.accounts.match_queue;
+        q.current_match_id = 0; q.next_match_id = 1; q.bump = ctx.bumps.match_queue; Ok(())
     }
 
-    // --- Player Profile ---
-
-    pub fn create_profile(
-        ctx: Context<CreateProfile>,
-        name: String,
-        session_signer: Pubkey,
-    ) -> Result<()> {
+    pub fn create_profile(ctx: Context<CreateProfile>, name: String, session_signer: Pubkey) -> Result<()> {
         require!(name.len() <= 16, WhoRugUsError::NameTooLong);
-        let profile = &mut ctx.accounts.player_profile;
-        profile.wallet = ctx.accounts.player.key();
-        profile.session_signer = session_signer;
-        profile.name = name;
-        profile.bump = ctx.bumps.player_profile;
-        Ok(())
+        let p = &mut ctx.accounts.player_profile;
+        p.wallet = ctx.accounts.player.key(); p.session_signer = session_signer; p.name = name; p.bump = ctx.bumps.player_profile; Ok(())
     }
 
-    pub fn update_profile(
-        ctx: Context<UpdateProfile>,
-        name: Option<String>,
-        session_signer: Option<Pubkey>,
-    ) -> Result<()> {
-        let profile = &mut ctx.accounts.player_profile;
-        if let Some(n) = name {
-            require!(n.len() <= 16, WhoRugUsError::NameTooLong);
-            profile.name = n;
-        }
-        if let Some(s) = session_signer {
-            profile.session_signer = s;
-        }
+    pub fn update_profile(ctx: Context<UpdateProfile>, name: Option<String>, session_signer: Option<Pubkey>) -> Result<()> {
+        let p = &mut ctx.accounts.player_profile;
+        if let Some(n) = name { require!(n.len() <= 16, WhoRugUsError::NameTooLong); p.name = n; }
+        if let Some(s) = session_signer { p.session_signer = s; }
         Ok(())
     }
-
-    // --- Match Lifecycle ---
 
     pub fn create_match(ctx: Context<CreateMatch>) -> Result<()> {
-        let queue = &mut ctx.accounts.match_queue;
-        let match_id = queue.next_match_id;
-        queue.next_match_id += 1;
-        queue.current_match_id = match_id;
-
-        let game_match = &mut ctx.accounts.game_match;
-        game_match.match_id = match_id;
-        game_match.host = ctx.accounts.host.key();
-        game_match.phase = GamePhase::Lobby;
-        game_match.player_count = 0;
-        game_match.winner = Winner::None;
-        game_match.meeting_start_slot = 0;
-        game_match.meeting_reason = String::new();
-        game_match.ejected_player_index = -1;
-        game_match.last_rug_slot = 0;
-        game_match.bump = ctx.bumps.game_match;
-        game_match.vrf_randomness = [0u8; 32];
-        game_match.vrf_nonce = 0;
-        game_match.vrf_status = VrfStatus::None;
-        game_match.players = Vec::new();
-
-        Ok(())
+        let q = &mut ctx.accounts.match_queue;
+        let mid = q.next_match_id; q.next_match_id += 1; q.current_match_id = mid;
+        let gm = &mut ctx.accounts.game_match;
+        gm.match_id = mid; gm.host = ctx.accounts.host.key(); gm.phase = GamePhase::Lobby;
+        gm.player_count = 0; gm.winner = Winner::None; gm.meeting_start_slot = 0;
+        gm.meeting_reason = String::new(); gm.ejected_player_index = -1; gm.last_rug_slot = 0;
+        gm.bump = ctx.bumps.game_match; gm.vrf_randomness = [0u8; 32]; gm.vrf_nonce = 0;
+        gm.vrf_status = VrfStatus::None; gm.players = Vec::new(); Ok(())
     }
 
+    #[cfg(not(feature = "per-enabled"))]
     pub fn join_match(ctx: Context<JoinMatch>) -> Result<()> {
-        let profile = &ctx.accounts.player_profile;
-        let game_match = &mut ctx.accounts.game_match;
-        require!(game_match.phase == GamePhase::Lobby, WhoRugUsError::NotInLobby);
-        require!(
-            (game_match.player_count as usize) < MAX_PLAYERS,
-            WhoRugUsError::GameFull
-        );
-
-        let color_index = game_match.player_count;
-        let player = PlayerData {
-            wallet: profile.wallet,
-            session_signer: profile.session_signer,
-            color_index,
-            name: profile.name.clone(),
-            role: PlayerRole::Unassigned,
-            is_alive: true,
-            x: 0,
-            z: 0,
-            facing: 0,
-            has_voted: false,
-            has_called_emergency: false,
-            voted_for: -1,
-            tasks: Vec::new(),
-        };
-        game_match.players.push(player);
-        game_match.player_count += 1;
-
-        Ok(())
+        let prof = &ctx.accounts.player_profile;
+        let gm = &mut ctx.accounts.game_match;
+        require!(gm.phase == GamePhase::Lobby, WhoRugUsError::NotInLobby);
+        require!((gm.player_count as usize) < MAX_PLAYERS, WhoRugUsError::GameFull);
+        let ci = gm.player_count;
+        gm.players.push(PlayerData {
+            wallet: prof.wallet, session_signer: prof.session_signer, color_index: ci, name: prof.name.clone(),
+            role: PlayerRole::Unassigned, is_alive: true, x: 0, z: 0, facing: 0,
+            has_voted: false, has_called_emergency: false, voted_for: -1, tasks: Vec::new(),
+        });
+        gm.player_count += 1; Ok(())
     }
 
-    // --- Delegation ---
+    #[cfg(feature = "per-enabled")]
+    pub fn join_match(ctx: Context<JoinMatch>) -> Result<()> {
+        let prof = &ctx.accounts.player_profile;
+        let gm = &mut ctx.accounts.game_match;
+        require!(gm.phase == GamePhase::Lobby, WhoRugUsError::NotInLobby);
+        require!((gm.player_count as usize) < MAX_PLAYERS, WhoRugUsError::GameFull);
+        let ci = gm.player_count;
+        gm.players.push(PublicPlayerData {
+            wallet: prof.wallet, session_signer: prof.session_signer, color_index: ci, name: prof.name.clone(),
+            is_alive: true, x: 0, z: 0, facing: 0, has_voted: false, has_called_emergency: false,
+        });
+        gm.player_count += 1; Ok(())
+    }
 
     pub fn delegate_match(ctx: Context<DelegateMatchCtx>, validator: Option<Pubkey>) -> Result<()> {
-        let match_id = {
-            let data = ctx.accounts.game_match.try_borrow_data()?;
-            let game_match = GameMatch::try_deserialize(&mut &data[..])?;
-            game_match.match_id
-        };
-
-        ctx.accounts.delegate_game_match(
-            &ctx.accounts.host,
-            &[GAME_MATCH_SEED, &match_id.to_le_bytes()],
-            local_delegate_config(validator),
-        )?;
-        Ok(())
+        let mid = { let d = ctx.accounts.game_match.try_borrow_data()?; GameMatch::try_deserialize(&mut &d[..])?.match_id };
+        ctx.accounts.delegate_game_match(&ctx.accounts.payer, &[GAME_MATCH_SEED, &mid.to_le_bytes()], local_delegate_config(validator))?; Ok(())
     }
-
-    // --- VRF: Start Game ---
-
-    pub fn request_start_vrf(ctx: Context<RequestStartVrf>) -> Result<()> {
-        let game_match = &mut ctx.accounts.game_match;
-        require!(
-            game_match.player_count as usize == MAX_PLAYERS,
-            WhoRugUsError::GameNotFull
-        );
-        require!(
-            game_match.vrf_status == VrfStatus::None,
-            WhoRugUsError::VrfAlreadyRequested
-        );
-
-        game_match.vrf_status = VrfStatus::Requested;
-        game_match.vrf_nonce += 1;
-
-        let ix = create_request_randomness_ix(RequestRandomnessParams {
-            payer: ctx.accounts.payer.key(),
-            oracle_queue: ctx.accounts.oracle_queue.key(),
-            callback_program_id: crate::ID,
-            callback_discriminator: instruction::ConsumeStartVrf::DISCRIMINATOR.to_vec(),
-            caller_seed: [game_match.vrf_nonce as u8; 32],
-            accounts_metas: Some(vec![SerializableAccountMeta {
-                pubkey: ctx.accounts.game_match.key(),
-                is_signer: false,
-                is_writable: true,
-            }]),
-            ..Default::default()
-        });
-
-        ctx.accounts
-            .invoke_signed_vrf(&ctx.accounts.payer.to_account_info(), &ix)?;
-
-        Ok(())
-    }
-
-    pub fn consume_start_vrf(
-        ctx: Context<ConsumeStartVrf>,
-        randomness: [u8; 32],
-    ) -> Result<()> {
-        let game_match = &mut ctx.accounts.game_match;
-        game_match.vrf_randomness = randomness;
-        game_match.vrf_status = VrfStatus::Fulfilled;
-        assign_roles_and_tasks(game_match, &randomness);
-        Ok(())
-    }
-
-    // --- Gameplay Actions ---
-
-    pub fn move_player(ctx: Context<GameAction>, x: i16, z: i16) -> Result<()> {
-        let game_match = &mut ctx.accounts.game_match;
-        require!(game_match.phase == GamePhase::Playing, WhoRugUsError::NotPlaying);
-
-        let idx = find_player_by_session(game_match, &ctx.accounts.session_signer.key())?;
-        require!(game_match.players[idx].is_alive, WhoRugUsError::PlayerDead);
-
-        game_match.players[idx].x = x;
-        game_match.players[idx].z = z;
-        Ok(())
-    }
-
-
-    pub fn start_task(ctx: Context<GameAction>, task_index: u8) -> Result<()> {
-        let game_match = &mut ctx.accounts.game_match;
-        require!(game_match.phase == GamePhase::Playing, WhoRugUsError::NotPlaying);
-
-        let idx = find_player_by_session(game_match, &ctx.accounts.session_signer.key())?;
-        require!(game_match.players[idx].is_alive, WhoRugUsError::PlayerDead);
-        require!(
-            (task_index as usize) < game_match.players[idx].tasks.len(),
-            WhoRugUsError::InvalidTaskIndex
-        );
-        require!(
-            !game_match.players[idx].tasks[task_index as usize].completed,
-            WhoRugUsError::TaskAlreadyCompleted
-        );
-
-        // Proximity check — must be near the task location
-        let task = &game_match.players[idx].tasks[task_index as usize];
-        let dx = (game_match.players[idx].x as i32 - task.x as i32).abs();
-        let dz = (game_match.players[idx].z as i32 - task.z as i32).abs();
-        let dist_sq = dx * dx + dz * dz;
-        require!(dist_sq < TASK_RANGE_FP * TASK_RANGE_FP, WhoRugUsError::OutOfRange);
-
-        let clock = Clock::get()?;
-        game_match.players[idx].tasks[task_index as usize].started_slot = clock.slot;
-        Ok(())
-    }
-
-    pub fn complete_task(ctx: Context<GameAction>, task_index: u8) -> Result<()> {
-        let game_match = &mut ctx.accounts.game_match;
-        require!(game_match.phase == GamePhase::Playing, WhoRugUsError::NotPlaying);
-
-        let idx = find_player_by_session(game_match, &ctx.accounts.session_signer.key())?;
-        require!(game_match.players[idx].is_alive, WhoRugUsError::PlayerDead);
-        require!(
-            (task_index as usize) < game_match.players[idx].tasks.len(),
-            WhoRugUsError::InvalidTaskIndex
-        );
-        require!(
-            !game_match.players[idx].tasks[task_index as usize].completed,
-            WhoRugUsError::TaskAlreadyCompleted
-        );
-
-        // Must have been started
-        let started = game_match.players[idx].tasks[task_index as usize].started_slot;
-        require!(started > 0, WhoRugUsError::TaskNotStarted);
-
-        // Must have waited the required duration
-        let clock = Clock::get()?;
-        require!(
-            clock.slot >= started + TASK_DURATION_SLOTS,
-            WhoRugUsError::TaskNotReady
-        );
-
-        game_match.players[idx].tasks[task_index as usize].completed = true;
-        check_win_conditions(game_match);
-        Ok(())
-    }
-
-    pub fn rug_pull(ctx: Context<GameAction>, target_index: u8) -> Result<()> {
-        let game_match = &mut ctx.accounts.game_match;
-        require!(game_match.phase == GamePhase::Playing, WhoRugUsError::NotPlaying);
-
-        let idx = find_player_by_session(game_match, &ctx.accounts.session_signer.key())?;
-        require!(game_match.players[idx].is_alive, WhoRugUsError::PlayerDead);
-        require!(
-            game_match.players[idx].role == PlayerRole::Scammer,
-            WhoRugUsError::NotScammer
-        );
-
-        let ti = target_index as usize;
-        require!(ti < game_match.players.len(), WhoRugUsError::InvalidPlayerIndex);
-        require!(game_match.players[ti].is_alive, WhoRugUsError::TargetAlreadyDead);
-        require!(
-            game_match.players[ti].role != PlayerRole::Scammer,
-            WhoRugUsError::CannotRugScammer
-        );
-
-        // Cooldown check
-        let clock = Clock::get()?;
-        require!(
-            clock.slot >= game_match.last_rug_slot + RUG_COOLDOWN_SLOTS,
-            WhoRugUsError::RugCooldown
-        );
-
-        // Distance check (Euclidean squared in fixed-point)
-        let dx = (game_match.players[idx].x as i32 - game_match.players[ti].x as i32).abs();
-        let dz = (game_match.players[idx].z as i32 - game_match.players[ti].z as i32).abs();
-        let dist_sq = dx * dx + dz * dz;
-        require!(
-            dist_sq < RUG_RANGE_FP * RUG_RANGE_FP,
-            WhoRugUsError::OutOfRange
-        );
-
-        game_match.players[ti].is_alive = false;
-        game_match.last_rug_slot = clock.slot;
-        check_win_conditions(game_match);
-        Ok(())
-    }
-
-    pub fn report_body(ctx: Context<GameAction>, body_index: u8) -> Result<()> {
-        let game_match = &mut ctx.accounts.game_match;
-        require!(game_match.phase == GamePhase::Playing, WhoRugUsError::NotPlaying);
-
-        let idx = find_player_by_session(game_match, &ctx.accounts.session_signer.key())?;
-        require!(game_match.players[idx].is_alive, WhoRugUsError::PlayerDead);
-
-        let bi = body_index as usize;
-        require!(bi < game_match.players.len(), WhoRugUsError::InvalidPlayerIndex);
-        require!(!game_match.players[bi].is_alive, WhoRugUsError::TargetNotDead);
-
-        // Distance check — must be near the body
-        let dx = (game_match.players[idx].x as i32 - game_match.players[bi].x as i32).abs();
-        let dz = (game_match.players[idx].z as i32 - game_match.players[bi].z as i32).abs();
-        let dist_sq = dx * dx + dz * dz;
-        require!(dist_sq < RUG_RANGE_FP * RUG_RANGE_FP, WhoRugUsError::OutOfRange);
-
-        let reporter_name = game_match.players[idx].name.clone();
-        start_meeting(game_match, format!("Incident reported by {}", reporter_name))?;
-        Ok(())
-    }
-
-    pub fn call_emergency(ctx: Context<GameAction>) -> Result<()> {
-        let game_match = &mut ctx.accounts.game_match;
-        require!(game_match.phase == GamePhase::Playing, WhoRugUsError::NotPlaying);
-
-        let idx = find_player_by_session(game_match, &ctx.accounts.session_signer.key())?;
-        require!(game_match.players[idx].is_alive, WhoRugUsError::PlayerDead);
-        require!(
-            !game_match.players[idx].has_called_emergency,
-            WhoRugUsError::AlreadyCalledEmergency
-        );
-
-        let px = game_match.players[idx].x;
-        let pz = game_match.players[idx].z;
-        require!(
-            px.abs() <= MEETING_ROOM_BOUNDS_FP && pz.abs() <= MEETING_ROOM_BOUNDS_FP,
-            WhoRugUsError::NotInMeetingRoom
-        );
-
-        game_match.players[idx].has_called_emergency = true;
-        let caller_name = game_match.players[idx].name.clone();
-        start_meeting(game_match, format!("Emergency meeting called by {}", caller_name))?;
-        Ok(())
-    }
-
-    pub fn cast_vote(ctx: Context<GameAction>, target: i8) -> Result<()> {
-        let game_match = &mut ctx.accounts.game_match;
-        require!(game_match.phase == GamePhase::Voting, WhoRugUsError::NotVoting);
-
-        let idx = find_player_by_session(game_match, &ctx.accounts.session_signer.key())?;
-        require!(game_match.players[idx].is_alive, WhoRugUsError::PlayerDead);
-        require!(!game_match.players[idx].has_voted, WhoRugUsError::AlreadyVoted);
-
-        // Validate target: 0..4 = player indices, 5 = skip
-        if target >= 0 && target < MAX_PLAYERS as i8 {
-            let ti = target as usize;
-            require!(ti < game_match.players.len(), WhoRugUsError::InvalidVoteTarget);
-            require!(game_match.players[ti].is_alive, WhoRugUsError::InvalidVoteTarget);
-            require!(ti != idx, WhoRugUsError::InvalidVoteTarget);
-        } else if target != 5 {
-            return err!(WhoRugUsError::InvalidVoteTarget);
-        }
-
-        game_match.players[idx].has_voted = true;
-        game_match.players[idx].voted_for = target;
-
-        // Auto-resolve if all alive voted
-        let all_voted = game_match
-            .players
-            .iter()
-            .filter(|p| p.is_alive)
-            .all(|p| p.has_voted);
-
-        if all_voted {
-            resolve_voting(game_match);
-        }
-
-        Ok(())
-    }
-
-    /// Permissionless: anyone can end voting when timer expires
-    pub fn end_voting(ctx: Context<EndVotingCtx>) -> Result<()> {
-        let game_match = &mut ctx.accounts.game_match;
-        require!(game_match.phase == GamePhase::Voting, WhoRugUsError::NotVoting);
-
-        let clock = Clock::get()?;
-        require!(
-            clock.slot >= game_match.meeting_start_slot + VOTING_DURATION_SLOTS,
-            WhoRugUsError::VotingTimerNotExpired
-        );
-
-        resolve_voting(game_match);
-        Ok(())
-    }
-
-    // --- Undelegation ---
 
     pub fn undelegate_match(ctx: Context<UndelegateMatchCtx>) -> Result<()> {
-        commit_and_undelegate_accounts(
-            &ctx.accounts.session_signer,
-            vec![&ctx.accounts.game_match.to_account_info()],
-            &ctx.accounts.magic_context,
-            &ctx.accounts.magic_program,
-        )?;
+        commit_and_undelegate_accounts(&ctx.accounts.session_signer, vec![&ctx.accounts.game_match.to_account_info()], &ctx.accounts.magic_context, &ctx.accounts.magic_program)?; Ok(())
+    }
+
+    pub fn close_match(_ctx: Context<CloseMatch>) -> Result<()> { Ok(()) }
+
+    // === LEGACY INSTRUCTIONS ===
+
+    #[cfg(not(feature = "per-enabled"))]
+    pub fn request_start_vrf(ctx: Context<RequestStartVrfLegacy>) -> Result<()> {
+        let gm = &mut ctx.accounts.game_match;
+        require!(gm.player_count as usize == MAX_PLAYERS, WhoRugUsError::GameNotFull);
+        require!(gm.vrf_status == VrfStatus::None, WhoRugUsError::VrfAlreadyRequested);
+        gm.vrf_status = VrfStatus::Requested; gm.vrf_nonce += 1;
+        let ix = create_request_randomness_ix(RequestRandomnessParams {
+            payer: ctx.accounts.payer.key(), oracle_queue: ctx.accounts.oracle_queue.key(),
+            callback_program_id: crate::ID, callback_discriminator: instruction::ConsumeStartVrf::DISCRIMINATOR.to_vec(),
+            caller_seed: [gm.vrf_nonce as u8; 32],
+            accounts_metas: Some(vec![SerializableAccountMeta { pubkey: ctx.accounts.game_match.key(), is_signer: false, is_writable: true }]),
+            ..Default::default()
+        });
+        ctx.accounts.invoke_signed_vrf(&ctx.accounts.payer.to_account_info(), &ix)?; Ok(())
+    }
+
+    #[cfg(not(feature = "per-enabled"))]
+    pub fn consume_start_vrf(ctx: Context<ConsumeStartVrfLegacy>, randomness: [u8; 32]) -> Result<()> {
+        let gm = &mut ctx.accounts.game_match;
+        gm.vrf_randomness = randomness; gm.vrf_status = VrfStatus::Fulfilled;
+        legacy::assign_roles_and_tasks(gm, &randomness); Ok(())
+    }
+
+    #[cfg(not(feature = "per-enabled"))]
+    pub fn move_player(ctx: Context<GameAction>, x: i16, z: i16) -> Result<()> {
+        let gm = &mut ctx.accounts.game_match;
+        require!(gm.phase == GamePhase::Playing, WhoRugUsError::NotPlaying);
+        let idx = find_player_by_session(gm, &ctx.accounts.session_signer.key())?;
+        require!(gm.players[idx].is_alive, WhoRugUsError::PlayerDead);
+        gm.players[idx].x = x; gm.players[idx].z = z; Ok(())
+    }
+
+    #[cfg(not(feature = "per-enabled"))]
+    pub fn start_task(ctx: Context<GameAction>, task_index: u8) -> Result<()> {
+        let gm = &mut ctx.accounts.game_match;
+        require!(gm.phase == GamePhase::Playing, WhoRugUsError::NotPlaying);
+        let idx = find_player_by_session(gm, &ctx.accounts.session_signer.key())?;
+        require!(gm.players[idx].is_alive, WhoRugUsError::PlayerDead);
+        require!((task_index as usize) < gm.players[idx].tasks.len(), WhoRugUsError::InvalidTaskIndex);
+        require!(!gm.players[idx].tasks[task_index as usize].completed, WhoRugUsError::TaskAlreadyCompleted);
+        let t = &gm.players[idx].tasks[task_index as usize];
+        let dx = (gm.players[idx].x as i32 - t.x as i32).abs(); let dz = (gm.players[idx].z as i32 - t.z as i32).abs();
+        require!(dx*dx + dz*dz < TASK_RANGE_FP * TASK_RANGE_FP, WhoRugUsError::OutOfRange);
+        let clock = Clock::get()?; gm.players[idx].tasks[task_index as usize].started_slot = clock.slot; Ok(())
+    }
+
+    #[cfg(not(feature = "per-enabled"))]
+    pub fn complete_task(ctx: Context<GameAction>, task_index: u8) -> Result<()> {
+        let gm = &mut ctx.accounts.game_match;
+        require!(gm.phase == GamePhase::Playing, WhoRugUsError::NotPlaying);
+        let idx = find_player_by_session(gm, &ctx.accounts.session_signer.key())?;
+        require!(gm.players[idx].is_alive, WhoRugUsError::PlayerDead);
+        require!((task_index as usize) < gm.players[idx].tasks.len(), WhoRugUsError::InvalidTaskIndex);
+        require!(!gm.players[idx].tasks[task_index as usize].completed, WhoRugUsError::TaskAlreadyCompleted);
+        let started = gm.players[idx].tasks[task_index as usize].started_slot;
+        require!(started > 0, WhoRugUsError::TaskNotStarted);
+        let clock = Clock::get()?; require!(clock.slot >= started + TASK_DURATION_SLOTS, WhoRugUsError::TaskNotReady);
+        gm.players[idx].tasks[task_index as usize].completed = true;
+        legacy::check_win_conditions(gm); Ok(())
+    }
+
+    #[cfg(not(feature = "per-enabled"))]
+    pub fn rug_pull(ctx: Context<GameAction>, target_index: u8) -> Result<()> {
+        let gm = &mut ctx.accounts.game_match;
+        require!(gm.phase == GamePhase::Playing, WhoRugUsError::NotPlaying);
+        let idx = find_player_by_session(gm, &ctx.accounts.session_signer.key())?;
+        require!(gm.players[idx].is_alive, WhoRugUsError::PlayerDead);
+        require!(gm.players[idx].role == PlayerRole::Scammer, WhoRugUsError::NotScammer);
+        let ti = target_index as usize;
+        require!(ti < gm.players.len(), WhoRugUsError::InvalidPlayerIndex);
+        require!(gm.players[ti].is_alive, WhoRugUsError::TargetAlreadyDead);
+        require!(gm.players[ti].role != PlayerRole::Scammer, WhoRugUsError::CannotRugScammer);
+        let clock = Clock::get()?; require!(clock.slot >= gm.last_rug_slot + RUG_COOLDOWN_SLOTS, WhoRugUsError::RugCooldown);
+        let dx = (gm.players[idx].x as i32 - gm.players[ti].x as i32).abs();
+        let dz = (gm.players[idx].z as i32 - gm.players[ti].z as i32).abs();
+        require!(dx*dx + dz*dz < RUG_RANGE_FP * RUG_RANGE_FP, WhoRugUsError::OutOfRange);
+        gm.players[ti].is_alive = false; gm.last_rug_slot = clock.slot; legacy::check_win_conditions(gm); Ok(())
+    }
+
+    #[cfg(not(feature = "per-enabled"))]
+    pub fn report_body(ctx: Context<GameAction>, body_index: u8) -> Result<()> {
+        let gm = &mut ctx.accounts.game_match;
+        require!(gm.phase == GamePhase::Playing, WhoRugUsError::NotPlaying);
+        let idx = find_player_by_session(gm, &ctx.accounts.session_signer.key())?;
+        require!(gm.players[idx].is_alive, WhoRugUsError::PlayerDead);
+        let bi = body_index as usize;
+        require!(bi < gm.players.len(), WhoRugUsError::InvalidPlayerIndex);
+        require!(!gm.players[bi].is_alive, WhoRugUsError::TargetNotDead);
+        let dx = (gm.players[idx].x as i32 - gm.players[bi].x as i32).abs();
+        let dz = (gm.players[idx].z as i32 - gm.players[bi].z as i32).abs();
+        require!(dx*dx + dz*dz < RUG_RANGE_FP * RUG_RANGE_FP, WhoRugUsError::OutOfRange);
+        let name = gm.players[idx].name.clone();
+        legacy::start_meeting(gm, format!("Incident reported by {}", name))?; Ok(())
+    }
+
+    #[cfg(not(feature = "per-enabled"))]
+    pub fn call_emergency(ctx: Context<GameAction>) -> Result<()> {
+        let gm = &mut ctx.accounts.game_match;
+        require!(gm.phase == GamePhase::Playing, WhoRugUsError::NotPlaying);
+        let idx = find_player_by_session(gm, &ctx.accounts.session_signer.key())?;
+        require!(gm.players[idx].is_alive, WhoRugUsError::PlayerDead);
+        require!(!gm.players[idx].has_called_emergency, WhoRugUsError::AlreadyCalledEmergency);
+        require!(gm.players[idx].x.abs() <= MEETING_ROOM_BOUNDS_FP && gm.players[idx].z.abs() <= MEETING_ROOM_BOUNDS_FP, WhoRugUsError::NotInMeetingRoom);
+        gm.players[idx].has_called_emergency = true;
+        let name = gm.players[idx].name.clone();
+        legacy::start_meeting(gm, format!("Emergency meeting called by {}", name))?; Ok(())
+    }
+
+    #[cfg(not(feature = "per-enabled"))]
+    pub fn cast_vote(ctx: Context<GameAction>, target: i8) -> Result<()> {
+        let gm = &mut ctx.accounts.game_match;
+        require!(gm.phase == GamePhase::Voting, WhoRugUsError::NotVoting);
+        let idx = find_player_by_session(gm, &ctx.accounts.session_signer.key())?;
+        require!(gm.players[idx].is_alive, WhoRugUsError::PlayerDead);
+        require!(!gm.players[idx].has_voted, WhoRugUsError::AlreadyVoted);
+        if target >= 0 && target < MAX_PLAYERS as i8 {
+            let ti = target as usize;
+            require!(ti < gm.players.len(), WhoRugUsError::InvalidVoteTarget);
+            require!(gm.players[ti].is_alive, WhoRugUsError::InvalidVoteTarget);
+            require!(ti != idx, WhoRugUsError::InvalidVoteTarget);
+        } else if target != 5 { return err!(WhoRugUsError::InvalidVoteTarget); }
+        gm.players[idx].has_voted = true; gm.players[idx].voted_for = target;
+        if gm.players.iter().filter(|p| p.is_alive).all(|p| p.has_voted) { legacy::resolve_voting(gm); }
         Ok(())
     }
 
-    pub fn close_match(_ctx: Context<CloseMatch>) -> Result<()> {
+    #[cfg(not(feature = "per-enabled"))]
+    pub fn end_voting(ctx: Context<EndVotingLegacy>) -> Result<()> {
+        let gm = &mut ctx.accounts.game_match;
+        require!(gm.phase == GamePhase::Voting, WhoRugUsError::NotVoting);
+        let clock = Clock::get()?; require!(clock.slot >= gm.meeting_start_slot + VOTING_DURATION_SLOTS, WhoRugUsError::VotingTimerNotExpired);
+        legacy::resolve_voting(gm); Ok(())
+    }
+
+    // === PER INSTRUCTIONS ===
+
+    #[cfg(feature = "per-enabled")]
+    pub fn init_player_secrets(ctx: Context<InitPlayerSecrets>) -> Result<()> {
+        let gm = &ctx.accounts.game_match;
+        let mid = gm.match_id;
+        let wallets: Vec<Pubkey> = gm.players.iter().map(|p| p.wallet).collect();
+        macro_rules! init_s { ($a:expr, $i:expr, $b:expr) => { $a.match_id = mid; $a.wallet = wallets[$i]; $a.role = PlayerRole::Unassigned; $a.voted_for = -1; $a.tasks = Vec::new(); $a.bump = $b; }; }
+        init_s!(ctx.accounts.player_secret_0, 0, ctx.bumps.player_secret_0);
+        init_s!(ctx.accounts.player_secret_1, 1, ctx.bumps.player_secret_1);
+        init_s!(ctx.accounts.player_secret_2, 2, ctx.bumps.player_secret_2);
+        init_s!(ctx.accounts.player_secret_3, 3, ctx.bumps.player_secret_3);
+        init_s!(ctx.accounts.player_secret_4, 4, ctx.bumps.player_secret_4);
         Ok(())
     }
-}
 
-fn assign_roles_and_tasks(game_match: &mut GameMatch, seed: &[u8; 32]) {
-    let mut rng = Rng::new(seed);
-
-    // Assign scammer
-    let scammer_idx = rng.next_range(game_match.player_count as u64) as usize;
-    for (i, p) in game_match.players.iter_mut().enumerate() {
-        p.role = if i == scammer_idx {
-            PlayerRole::Scammer
-        } else {
-            PlayerRole::Fren
-        };
-        p.is_alive = true;
+    #[cfg(feature = "per-enabled")]
+    pub fn delegate_player_secret(ctx: Context<DelegatePlayerSecretCtx>, match_id: u64, player_wallet: Pubkey, validator: Option<Pubkey>) -> Result<()> {
+        ctx.accounts.delegate_player_secret(&ctx.accounts.payer, &[PLAYER_SECRET_SEED, &match_id.to_le_bytes(), player_wallet.as_ref()], local_delegate_config(validator))?; Ok(())
     }
 
-    // Assign tasks to each player (4 tasks, max 2 per room)
-    for p in game_match.players.iter_mut() {
-        // Shuffle task indices uniquely per player
-        let mut task_indices: [u8; 18] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17];
-        for i in (1..18).rev() {
-            let j = rng.next_range((i + 1) as u64) as usize;
-            task_indices.swap(i, j);
+    #[cfg(feature = "per-enabled")]
+    pub fn request_start_vrf(ctx: Context<RequestStartVrfPer>) -> Result<()> {
+        let gm = &mut ctx.accounts.game_match;
+        require!(gm.player_count as usize == MAX_PLAYERS, WhoRugUsError::GameNotFull);
+        require!(gm.vrf_status == VrfStatus::None, WhoRugUsError::VrfAlreadyRequested);
+        gm.vrf_status = VrfStatus::Requested; gm.vrf_nonce += 1;
+        let ix = create_request_randomness_ix(RequestRandomnessParams {
+            payer: ctx.accounts.payer.key(), oracle_queue: ctx.accounts.oracle_queue.key(),
+            callback_program_id: crate::ID, callback_discriminator: instruction::ConsumeStartVrf::DISCRIMINATOR.to_vec(),
+            caller_seed: [gm.vrf_nonce as u8; 32],
+            accounts_metas: Some(vec![
+                SerializableAccountMeta { pubkey: ctx.accounts.game_match.key(), is_signer: false, is_writable: true },
+                SerializableAccountMeta { pubkey: ctx.accounts.player_secret_0.key(), is_signer: false, is_writable: true },
+                SerializableAccountMeta { pubkey: ctx.accounts.player_secret_1.key(), is_signer: false, is_writable: true },
+                SerializableAccountMeta { pubkey: ctx.accounts.player_secret_2.key(), is_signer: false, is_writable: true },
+                SerializableAccountMeta { pubkey: ctx.accounts.player_secret_3.key(), is_signer: false, is_writable: true },
+                SerializableAccountMeta { pubkey: ctx.accounts.player_secret_4.key(), is_signer: false, is_writable: true },
+            ]),
+            ..Default::default()
+        });
+        ctx.accounts.invoke_signed_vrf(&ctx.accounts.payer.to_account_info(), &ix)?; Ok(())
+    }
+
+    #[cfg(feature = "per-enabled")]
+    pub fn consume_start_vrf(ctx: Context<ConsumeStartVrfPer>, randomness: [u8; 32]) -> Result<()> {
+        let gm = &mut ctx.accounts.game_match;
+        gm.vrf_randomness = randomness; gm.vrf_status = VrfStatus::Fulfilled;
+        let mut secrets = [&mut ctx.accounts.player_secret_0, &mut ctx.accounts.player_secret_1, &mut ctx.accounts.player_secret_2, &mut ctx.accounts.player_secret_3, &mut ctx.accounts.player_secret_4];
+        per::assign_roles_and_tasks(gm, &mut secrets, &randomness); Ok(())
+    }
+
+    #[cfg(feature = "per-enabled")]
+    pub fn move_player(ctx: Context<GameAction>, x: i16, z: i16) -> Result<()> {
+        let gm = &mut ctx.accounts.game_match;
+        require!(gm.phase == GamePhase::Playing, WhoRugUsError::NotPlaying);
+        let idx = find_player_by_session(gm, &ctx.accounts.session_signer.key())?;
+        require!(gm.players[idx].is_alive, WhoRugUsError::PlayerDead);
+        gm.players[idx].x = x; gm.players[idx].z = z; Ok(())
+    }
+
+    #[cfg(feature = "per-enabled")]
+    pub fn start_task(ctx: Context<TaskAction>, task_index: u8) -> Result<()> {
+        let gm = &ctx.accounts.game_match;
+        require!(gm.phase == GamePhase::Playing, WhoRugUsError::NotPlaying);
+        let idx = find_player_by_session(gm, &ctx.accounts.session_signer.key())?;
+        require!(gm.players[idx].is_alive, WhoRugUsError::PlayerDead);
+        let ps = &mut ctx.accounts.player_secret;
+        require!(ps.wallet == gm.players[idx].wallet, WhoRugUsError::SecretWalletMismatch);
+        require!((task_index as usize) < ps.tasks.len(), WhoRugUsError::InvalidTaskIndex);
+        require!(!ps.tasks[task_index as usize].completed, WhoRugUsError::TaskAlreadyCompleted);
+        let t = &ps.tasks[task_index as usize];
+        let dx = (gm.players[idx].x as i32 - t.x as i32).abs(); let dz = (gm.players[idx].z as i32 - t.z as i32).abs();
+        require!(dx*dx + dz*dz < TASK_RANGE_FP * TASK_RANGE_FP, WhoRugUsError::OutOfRange);
+        let clock = Clock::get()?; ps.tasks[task_index as usize].started_slot = clock.slot; Ok(())
+    }
+
+    #[cfg(feature = "per-enabled")]
+    pub fn complete_task(ctx: Context<CompleteTaskAction>, task_index: u8) -> Result<()> {
+        let gm = &ctx.accounts.game_match;
+        require!(gm.phase == GamePhase::Playing, WhoRugUsError::NotPlaying);
+        let idx = find_player_by_session(gm, &ctx.accounts.session_signer.key())?;
+        require!(gm.players[idx].is_alive, WhoRugUsError::PlayerDead);
+        let ps = &mut ctx.accounts.player_secret;
+        require!(ps.wallet == gm.players[idx].wallet, WhoRugUsError::SecretWalletMismatch);
+        require!((task_index as usize) < ps.tasks.len(), WhoRugUsError::InvalidTaskIndex);
+        require!(!ps.tasks[task_index as usize].completed, WhoRugUsError::TaskAlreadyCompleted);
+        let started = ps.tasks[task_index as usize].started_slot;
+        require!(started > 0, WhoRugUsError::TaskNotStarted);
+        let clock = Clock::get()?; require!(clock.slot >= started + TASK_DURATION_SLOTS, WhoRugUsError::TaskNotReady);
+        ps.tasks[task_index as usize].completed = true; Ok(())
+    }
+
+    #[cfg(feature = "per-enabled")]
+    pub fn rug_pull(ctx: Context<RugPullAction>, target_index: u8) -> Result<()> {
+        let gm = &mut ctx.accounts.game_match;
+        require!(gm.phase == GamePhase::Playing, WhoRugUsError::NotPlaying);
+        let idx = find_player_by_session(gm, &ctx.accounts.session_signer.key())?;
+        require!(gm.players[idx].is_alive, WhoRugUsError::PlayerDead);
+        require!(ctx.accounts.attacker_secret.wallet == gm.players[idx].wallet, WhoRugUsError::SecretWalletMismatch);
+        require!(ctx.accounts.attacker_secret.role == PlayerRole::Scammer, WhoRugUsError::NotScammer);
+        let ti = target_index as usize;
+        require!(ti < gm.players.len(), WhoRugUsError::InvalidPlayerIndex);
+        require!(gm.players[ti].is_alive, WhoRugUsError::TargetAlreadyDead);
+        require!(ctx.accounts.target_secret.wallet == gm.players[ti].wallet, WhoRugUsError::SecretWalletMismatch);
+        require!(ctx.accounts.target_secret.role != PlayerRole::Scammer, WhoRugUsError::CannotRugScammer);
+        let clock = Clock::get()?; require!(clock.slot >= gm.last_rug_slot + RUG_COOLDOWN_SLOTS, WhoRugUsError::RugCooldown);
+        let dx = (gm.players[idx].x as i32 - gm.players[ti].x as i32).abs();
+        let dz = (gm.players[idx].z as i32 - gm.players[ti].z as i32).abs();
+        require!(dx*dx + dz*dz < RUG_RANGE_FP * RUG_RANGE_FP, WhoRugUsError::OutOfRange);
+        gm.players[ti].is_alive = false; gm.last_rug_slot = clock.slot; Ok(())
+    }
+
+    #[cfg(feature = "per-enabled")]
+    pub fn report_body(ctx: Context<GameAction>, body_index: u8) -> Result<()> {
+        let gm = &mut ctx.accounts.game_match;
+        require!(gm.phase == GamePhase::Playing, WhoRugUsError::NotPlaying);
+        let idx = find_player_by_session(gm, &ctx.accounts.session_signer.key())?;
+        require!(gm.players[idx].is_alive, WhoRugUsError::PlayerDead);
+        let bi = body_index as usize;
+        require!(bi < gm.players.len(), WhoRugUsError::InvalidPlayerIndex);
+        require!(!gm.players[bi].is_alive, WhoRugUsError::TargetNotDead);
+        let dx = (gm.players[idx].x as i32 - gm.players[bi].x as i32).abs();
+        let dz = (gm.players[idx].z as i32 - gm.players[bi].z as i32).abs();
+        require!(dx*dx + dz*dz < RUG_RANGE_FP * RUG_RANGE_FP, WhoRugUsError::OutOfRange);
+        let name = gm.players[idx].name.clone();
+        per::start_meeting(gm, format!("Incident reported by {}", name))?; Ok(())
+    }
+
+    #[cfg(feature = "per-enabled")]
+    pub fn call_emergency(ctx: Context<GameAction>) -> Result<()> {
+        let gm = &mut ctx.accounts.game_match;
+        require!(gm.phase == GamePhase::Playing, WhoRugUsError::NotPlaying);
+        let idx = find_player_by_session(gm, &ctx.accounts.session_signer.key())?;
+        require!(gm.players[idx].is_alive, WhoRugUsError::PlayerDead);
+        require!(!gm.players[idx].has_called_emergency, WhoRugUsError::AlreadyCalledEmergency);
+        require!(gm.players[idx].x.abs() <= MEETING_ROOM_BOUNDS_FP && gm.players[idx].z.abs() <= MEETING_ROOM_BOUNDS_FP, WhoRugUsError::NotInMeetingRoom);
+        gm.players[idx].has_called_emergency = true;
+        let name = gm.players[idx].name.clone();
+        per::start_meeting(gm, format!("Emergency meeting called by {}", name))?; Ok(())
+    }
+
+    #[cfg(feature = "per-enabled")]
+    pub fn cast_vote(ctx: Context<CastVoteAction>, target: i8) -> Result<()> {
+        let gm = &mut ctx.accounts.game_match;
+        require!(gm.phase == GamePhase::Voting, WhoRugUsError::NotVoting);
+        let idx = find_player_by_session(gm, &ctx.accounts.session_signer.key())?;
+        require!(gm.players[idx].is_alive, WhoRugUsError::PlayerDead);
+        require!(!gm.players[idx].has_voted, WhoRugUsError::AlreadyVoted);
+        if target >= 0 && target < MAX_PLAYERS as i8 {
+            let ti = target as usize;
+            require!(ti < gm.players.len(), WhoRugUsError::InvalidVoteTarget);
+            require!(gm.players[ti].is_alive, WhoRugUsError::InvalidVoteTarget);
+            require!(ti != idx, WhoRugUsError::InvalidVoteTarget);
+        } else if target != 5 { return err!(WhoRugUsError::InvalidVoteTarget); }
+        let ps = &mut ctx.accounts.player_secret;
+        require!(ps.wallet == gm.players[idx].wallet, WhoRugUsError::SecretWalletMismatch);
+        ps.voted_for = target; gm.players[idx].has_voted = true;
+        if gm.players.iter().filter(|p| p.is_alive).all(|p| p.has_voted) {
+            let mut secrets = [&mut ctx.accounts.player_secret_0, &mut ctx.accounts.player_secret_1, &mut ctx.accounts.player_secret_2, &mut ctx.accounts.player_secret_3, &mut ctx.accounts.player_secret_4];
+            per::resolve_voting(gm, &mut secrets);
         }
-
-        p.tasks.clear();
-        let mut room_count = [0u8; 6];
-        let mut assigned = 0u8;
-
-        for &ti in &task_indices {
-            if assigned >= TASKS_PER_PLAYER as u8 {
-                break;
-            }
-            let (task_id, room_idx) = TASKS[ti as usize];
-            if room_count[room_idx as usize] < 2 {
-                let room = ROOM_DATA[room_idx as usize];
-                let corner = rng.next_range(4) as usize;
-                let offset_x: i16 = if corner % 2 == 0 { -1 } else { 1 };
-                let offset_z: i16 = if corner < 2 { -1 } else { 1 };
-                let task_x = room.0 + offset_x * (room.2 - 15);
-                let task_z = room.1 + offset_z * (room.3 - 15);
-
-                p.tasks.push(TaskData {
-                    task_index: task_id,
-                    completed: false,
-                    started_slot: 0,
-                    x: task_x,
-                    z: task_z,
-                });
-                room_count[room_idx as usize] += 1;
-                assigned += 1;
-            }
-        }
+        Ok(())
     }
 
-    game_match.phase = GamePhase::Playing;
-    seat_players(game_match);
-}
-
-fn start_meeting(game_match: &mut GameMatch, reason: String) -> Result<()> {
-    let clock = Clock::get()?;
-    game_match.phase = GamePhase::Voting;
-    game_match.meeting_reason = reason;
-    game_match.meeting_start_slot = clock.slot;
-    game_match.ejected_player_index = -1;
-
-    for p in game_match.players.iter_mut() {
-        p.has_voted = false;
-        p.voted_for = -1;
+    #[cfg(feature = "per-enabled")]
+    pub fn end_voting(ctx: Context<EndVotingAction>) -> Result<()> {
+        let gm = &mut ctx.accounts.game_match;
+        require!(gm.phase == GamePhase::Voting, WhoRugUsError::NotVoting);
+        let clock = Clock::get()?; require!(clock.slot >= gm.meeting_start_slot + VOTING_DURATION_SLOTS, WhoRugUsError::VotingTimerNotExpired);
+        let mut secrets = [&mut ctx.accounts.player_secret_0, &mut ctx.accounts.player_secret_1, &mut ctx.accounts.player_secret_2, &mut ctx.accounts.player_secret_3, &mut ctx.accounts.player_secret_4];
+        per::resolve_voting(gm, &mut secrets); Ok(())
     }
-
-    seat_players(game_match);
-    Ok(())
 }
 
 // ============================================================================
-// CONTEXT STRUCTS
+// SHARED CONTEXT STRUCTS
 // ============================================================================
 
 #[derive(Accounts)]
 pub struct InitializeQueue<'info> {
-    #[account(mut)]
-    pub payer: Signer<'info>,
-    #[account(
-        init,
-        payer = payer,
-        space = 8 + MatchQueue::INIT_SPACE,
-        seeds = [MATCH_QUEUE_SEED],
-        bump,
-    )]
+    #[account(mut)] pub payer: Signer<'info>,
+    #[account(init, payer = payer, space = 8 + MatchQueue::INIT_SPACE, seeds = [MATCH_QUEUE_SEED], bump)]
     pub match_queue: Account<'info, MatchQueue>,
     pub system_program: Program<'info, System>,
 }
 
 #[derive(Accounts)]
 pub struct CreateProfile<'info> {
-    #[account(mut)]
-    pub player: Signer<'info>,
-    #[account(
-        init,
-        payer = player,
-        space = 8 + PlayerProfile::INIT_SPACE,
-        seeds = [PLAYER_PROFILE_SEED, player.key().as_ref()],
-        bump,
-    )]
+    #[account(mut)] pub player: Signer<'info>,
+    #[account(init, payer = player, space = 8 + PlayerProfile::INIT_SPACE, seeds = [PLAYER_PROFILE_SEED, player.key().as_ref()], bump)]
     pub player_profile: Account<'info, PlayerProfile>,
     pub system_program: Program<'info, System>,
 }
 
 #[derive(Accounts)]
 pub struct UpdateProfile<'info> {
-    #[account(mut)]
-    pub player: Signer<'info>,
-    #[account(
-        mut,
-        seeds = [PLAYER_PROFILE_SEED, player.key().as_ref()],
-        bump = player_profile.bump,
-    )]
+    #[account(mut)] pub player: Signer<'info>,
+    #[account(mut, seeds = [PLAYER_PROFILE_SEED, player.key().as_ref()], bump = player_profile.bump)]
     pub player_profile: Account<'info, PlayerProfile>,
 }
 
 #[derive(Accounts)]
 pub struct CreateMatch<'info> {
-    #[account(mut)]
-    pub host: Signer<'info>,
-    #[account(
-        mut,
-        seeds = [MATCH_QUEUE_SEED],
-        bump = match_queue.bump,
-    )]
+    #[account(mut)] pub host: Signer<'info>,
+    #[account(mut, seeds = [MATCH_QUEUE_SEED], bump = match_queue.bump)]
     pub match_queue: Account<'info, MatchQueue>,
-    #[account(
-        init,
-        payer = host,
-        space = 8 + GameMatch::INIT_SPACE,
-        seeds = [GAME_MATCH_SEED, &match_queue.next_match_id.to_le_bytes()],
-        bump,
-    )]
+    #[account(init, payer = host, space = 8 + GameMatch::INIT_SPACE, seeds = [GAME_MATCH_SEED, &match_queue.next_match_id.to_le_bytes()], bump)]
     pub game_match: Account<'info, GameMatch>,
     pub system_program: Program<'info, System>,
 }
 
 #[derive(Accounts)]
 pub struct JoinMatch<'info> {
-    #[account(mut)]
-    pub player: Signer<'info>,
-    #[account(
-        seeds = [PLAYER_PROFILE_SEED, player.key().as_ref()],
-        bump = player_profile.bump,
-    )]
+    #[account(mut)] pub player: Signer<'info>,
+    #[account(seeds = [PLAYER_PROFILE_SEED, player.key().as_ref()], bump = player_profile.bump)]
     pub player_profile: Account<'info, PlayerProfile>,
-    #[account(mut)]
-    pub game_match: Account<'info, GameMatch>,
+    #[account(mut)] pub game_match: Account<'info, GameMatch>,
 }
 
 #[delegate]
 #[derive(Accounts)]
 pub struct DelegateMatchCtx<'info> {
-    #[account(mut)]
-    pub host: Signer<'info>,
-    #[account(mut, del)]
-    /// CHECK: Validated in handler
+    #[account(mut)] pub payer: Signer<'info>,
+    #[account(mut, del)] /// CHECK: Validated in handler
     pub game_match: AccountInfo<'info>,
-}
-
-#[vrf]
-#[derive(Accounts)]
-pub struct RequestStartVrf<'info> {
-    #[account(mut)]
-    pub payer: Signer<'info>,
-    #[account(mut)]
-    pub game_match: Account<'info, GameMatch>,
-    /// CHECK: Oracle queue
-    #[account(mut)]
-    pub oracle_queue: AccountInfo<'info>,
-}
-
-#[derive(Accounts)]
-pub struct ConsumeStartVrf<'info> {
-    #[cfg_attr(
-        not(feature = "mock-vrf"),
-        account(address = ephemeral_vrf_sdk::consts::VRF_PROGRAM_IDENTITY)
-    )]
-    pub vrf_program_identity: Signer<'info>,
-    #[account(mut)]
-    pub game_match: Account<'info, GameMatch>,
-}
-
-#[derive(Accounts)]
-pub struct GameAction<'info> {
-    #[account(mut)]
-    pub game_match: Account<'info, GameMatch>,
-    pub session_signer: Signer<'info>,
-}
-
-#[derive(Accounts)]
-pub struct EndVotingCtx<'info> {
-    #[account(mut)]
-    pub game_match: Account<'info, GameMatch>,
 }
 
 #[commit]
 #[derive(Accounts)]
 pub struct UndelegateMatchCtx<'info> {
-    #[account(mut)]
-    /// CHECK: Validated by delegation program
+    #[account(mut)] /// CHECK: Validated by delegation program
     pub game_match: AccountInfo<'info>,
-    #[account(mut)]
-    pub session_signer: Signer<'info>,
+    #[account(mut)] pub session_signer: Signer<'info>,
 }
 
 #[derive(Accounts)]
 pub struct CloseMatch<'info> {
-    #[account(mut)]
-    pub host: Signer<'info>,
-    #[account(
-        mut,
-        close = host,
-        has_one = host,
-    )]
+    #[account(mut)] pub host: Signer<'info>,
+    #[account(mut, close = host, has_one = host)] pub game_match: Account<'info, GameMatch>,
+}
+
+// Both legacy and PER use this for move_player, report_body, call_emergency
+#[derive(Accounts)]
+pub struct GameAction<'info> {
+    #[account(mut)] pub game_match: Account<'info, GameMatch>,
+    pub session_signer: Signer<'info>,
+}
+
+// === LEGACY-ONLY ===
+
+#[cfg(not(feature = "per-enabled"))]
+#[vrf]
+#[derive(Accounts)]
+pub struct RequestStartVrfLegacy<'info> {
+    #[account(mut)] pub payer: Signer<'info>,
+    #[account(mut)] pub game_match: Account<'info, GameMatch>,
+    /// CHECK: Oracle queue
+    #[account(mut)] pub oracle_queue: AccountInfo<'info>,
+}
+
+#[cfg(not(feature = "per-enabled"))]
+#[derive(Accounts)]
+pub struct ConsumeStartVrfLegacy<'info> {
+    #[cfg_attr(not(feature = "mock-vrf"), account(address = ephemeral_vrf_sdk::consts::VRF_PROGRAM_IDENTITY))]
+    pub vrf_program_identity: Signer<'info>,
+    #[account(mut)] pub game_match: Account<'info, GameMatch>,
+}
+
+#[cfg(not(feature = "per-enabled"))]
+#[derive(Accounts)]
+pub struct EndVotingLegacy<'info> {
+    #[account(mut)] pub game_match: Account<'info, GameMatch>,
+}
+
+// === PER-ONLY ===
+
+#[cfg(feature = "per-enabled")]
+#[derive(Accounts)]
+pub struct InitPlayerSecrets<'info> {
+    #[account(mut)] pub payer: Signer<'info>,
     pub game_match: Account<'info, GameMatch>,
+    #[account(init, payer = payer, space = 8 + PlayerSecret::INIT_SPACE, seeds = [PLAYER_SECRET_SEED, &game_match.match_id.to_le_bytes(), game_match.players[0].wallet.as_ref()], bump)]
+    pub player_secret_0: Account<'info, PlayerSecret>,
+    #[account(init, payer = payer, space = 8 + PlayerSecret::INIT_SPACE, seeds = [PLAYER_SECRET_SEED, &game_match.match_id.to_le_bytes(), game_match.players[1].wallet.as_ref()], bump)]
+    pub player_secret_1: Account<'info, PlayerSecret>,
+    #[account(init, payer = payer, space = 8 + PlayerSecret::INIT_SPACE, seeds = [PLAYER_SECRET_SEED, &game_match.match_id.to_le_bytes(), game_match.players[2].wallet.as_ref()], bump)]
+    pub player_secret_2: Account<'info, PlayerSecret>,
+    #[account(init, payer = payer, space = 8 + PlayerSecret::INIT_SPACE, seeds = [PLAYER_SECRET_SEED, &game_match.match_id.to_le_bytes(), game_match.players[3].wallet.as_ref()], bump)]
+    pub player_secret_3: Account<'info, PlayerSecret>,
+    #[account(init, payer = payer, space = 8 + PlayerSecret::INIT_SPACE, seeds = [PLAYER_SECRET_SEED, &game_match.match_id.to_le_bytes(), game_match.players[4].wallet.as_ref()], bump)]
+    pub player_secret_4: Account<'info, PlayerSecret>,
+    pub system_program: Program<'info, System>,
+}
+
+#[cfg(feature = "per-enabled")]
+#[delegate]
+#[derive(Accounts)]
+pub struct DelegatePlayerSecretCtx<'info> {
+    #[account(mut)] pub payer: Signer<'info>,
+    #[account(mut, del)] /// CHECK: PlayerSecret PDA
+    pub player_secret: AccountInfo<'info>,
+}
+
+#[cfg(feature = "per-enabled")]
+#[vrf]
+#[derive(Accounts)]
+pub struct RequestStartVrfPer<'info> {
+    #[account(mut)] pub payer: Signer<'info>,
+    #[account(mut)] pub game_match: Account<'info, GameMatch>,
+    /// CHECK: Oracle queue
+    #[account(mut)] pub oracle_queue: AccountInfo<'info>,
+    #[account(mut)] pub player_secret_0: Account<'info, PlayerSecret>,
+    #[account(mut)] pub player_secret_1: Account<'info, PlayerSecret>,
+    #[account(mut)] pub player_secret_2: Account<'info, PlayerSecret>,
+    #[account(mut)] pub player_secret_3: Account<'info, PlayerSecret>,
+    #[account(mut)] pub player_secret_4: Account<'info, PlayerSecret>,
+}
+
+#[cfg(feature = "per-enabled")]
+#[derive(Accounts)]
+pub struct ConsumeStartVrfPer<'info> {
+    #[cfg_attr(not(feature = "mock-vrf"), account(address = ephemeral_vrf_sdk::consts::VRF_PROGRAM_IDENTITY))]
+    pub vrf_program_identity: Signer<'info>,
+    #[account(mut)] pub game_match: Account<'info, GameMatch>,
+    #[account(mut)] pub player_secret_0: Account<'info, PlayerSecret>,
+    #[account(mut)] pub player_secret_1: Account<'info, PlayerSecret>,
+    #[account(mut)] pub player_secret_2: Account<'info, PlayerSecret>,
+    #[account(mut)] pub player_secret_3: Account<'info, PlayerSecret>,
+    #[account(mut)] pub player_secret_4: Account<'info, PlayerSecret>,
+}
+
+#[cfg(feature = "per-enabled")]
+#[derive(Accounts)]
+pub struct TaskAction<'info> {
+    #[account(mut)] pub game_match: Account<'info, GameMatch>,
+    pub session_signer: Signer<'info>,
+    #[account(mut)] pub player_secret: Account<'info, PlayerSecret>,
+}
+
+#[cfg(feature = "per-enabled")]
+#[derive(Accounts)]
+pub struct CompleteTaskAction<'info> {
+    #[account(mut)] pub game_match: Account<'info, GameMatch>,
+    pub session_signer: Signer<'info>,
+    #[account(mut)] pub player_secret: Account<'info, PlayerSecret>,
+}
+
+#[cfg(feature = "per-enabled")]
+#[derive(Accounts)]
+pub struct RugPullAction<'info> {
+    #[account(mut)] pub game_match: Account<'info, GameMatch>,
+    pub session_signer: Signer<'info>,
+    pub attacker_secret: Account<'info, PlayerSecret>,
+    pub target_secret: Account<'info, PlayerSecret>,
+}
+
+#[cfg(feature = "per-enabled")]
+#[derive(Accounts)]
+pub struct CastVoteAction<'info> {
+    #[account(mut)] pub game_match: Account<'info, GameMatch>,
+    pub session_signer: Signer<'info>,
+    #[account(mut)] pub player_secret: Account<'info, PlayerSecret>,
+    #[account(mut)] pub player_secret_0: Account<'info, PlayerSecret>,
+    #[account(mut)] pub player_secret_1: Account<'info, PlayerSecret>,
+    #[account(mut)] pub player_secret_2: Account<'info, PlayerSecret>,
+    #[account(mut)] pub player_secret_3: Account<'info, PlayerSecret>,
+    #[account(mut)] pub player_secret_4: Account<'info, PlayerSecret>,
+}
+
+#[cfg(feature = "per-enabled")]
+#[derive(Accounts)]
+pub struct EndVotingAction<'info> {
+    #[account(mut)] pub game_match: Account<'info, GameMatch>,
+    #[account(mut)] pub player_secret_0: Account<'info, PlayerSecret>,
+    #[account(mut)] pub player_secret_1: Account<'info, PlayerSecret>,
+    #[account(mut)] pub player_secret_2: Account<'info, PlayerSecret>,
+    #[account(mut)] pub player_secret_3: Account<'info, PlayerSecret>,
+    #[account(mut)] pub player_secret_4: Account<'info, PlayerSecret>,
 }

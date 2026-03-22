@@ -56,4 +56,14 @@ pub enum WhoRugUsError {
     TaskNotStarted,
     #[msg("Task duration not elapsed")]
     TaskNotReady,
+    #[msg("Player not found in room")]
+    PlayerNotInRoom,
+    #[msg("Room is full")]
+    RoomFull,
+    #[msg("Not in the same room as target")]
+    NotInSameRoom,
+    #[msg("Player secret wallet mismatch")]
+    SecretWalletMismatch,
+    #[msg("Match ID mismatch")]
+    MatchIdMismatch,
 }

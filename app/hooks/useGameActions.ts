@@ -1,161 +1,123 @@
 "use client";
 
 import { useCallback, useRef } from "react";
-import {
-  Keypair,
-  Transaction,
-  TransactionInstruction,
-  PublicKey,
-  Connection,
-} from "@solana/web3.js";
-import { Program, AnchorProvider, type Idl } from "@coral-xyz/anchor";
+import { Keypair, Transaction, PublicKey, Connection } from "@solana/web3.js";
+import { BN, Program, AnchorProvider, type Idl } from "@coral-xyz/anchor";
 import { useGameWallet } from "@/contexts/GameWalletContext";
 import { useSolanaConnection } from "@/contexts/SolanaConnectionContext";
 import { SOLANA_CONFIG } from "@/services/solana/config";
-import { findGameMatchPda, findMatchQueuePda, findPlayerProfilePda } from "@/services/solana/pda";
+import {
+  findGameMatchPda, findMatchQueuePda, findPlayerProfilePda, findPlayerSecretPda,
+} from "@/services/solana/pda";
 import idlJson from "@/services/solana/idl.json";
 
-// Blockhash cache to reduce latency
-let cachedBlockhash: { hash: string; timestamp: number } | null = null;
-const BLOCKHASH_TTL = 5_000;
+import { pushTxEntry } from "./useTxFeed";
 
-async function getCachedBlockhash(connection: Connection): Promise<string> {
-  if (
-    cachedBlockhash &&
-    Date.now() - cachedBlockhash.timestamp < BLOCKHASH_TTL
-  ) {
-    return cachedBlockhash.hash;
-  }
-  const { blockhash } = await connection.getLatestBlockhash();
-  cachedBlockhash = { hash: blockhash, timestamp: Date.now() };
-  return blockhash;
+const isPer = !SOLANA_CONFIG.isLocal;
+
+// Track ping from last send
+let lastPingMs: number | null = null;
+export function getLastPing() { return lastPingMs; }
+
+// Tx context: set by caller before sendSessionTx
+let txPlayerColor = "#FFFFFF";
+let txPlayerName = "?";
+export function setTxContext(color: string, name: string) {
+  txPlayerColor = color;
+  txPlayerName = name;
 }
 
-async function sendSessionTx(
-  connection: Connection,
-  ix: any,
-  sessionSigner: Keypair
-) {
-  // Use fresh blockhash each time to avoid "already processed" errors
-  const { blockhash } = await connection.getLatestBlockhash();
-  const tx = new Transaction().add(ix);
-  tx.recentBlockhash = blockhash;
-  tx.feePayer = sessionSigner.publicKey;
-  tx.sign(sessionSigner);
+async function sendSessionTx(connection: Connection, ix: any, sessionSigner: Keypair) {
   try {
-    await connection.sendRawTransaction(tx.serialize(), {
-      skipPreflight: true,
+    const start = performance.now();
+    const { blockhash } = await connection.getLatestBlockhash();
+    const tx = new Transaction().add(ix);
+    tx.recentBlockhash = blockhash; tx.feePayer = sessionSigner.publicKey; tx.sign(sessionSigner);
+    const sig = await connection.sendRawTransaction(tx.serialize(), { skipPreflight: true });
+    const pingMs = Math.round(performance.now() - start);
+    lastPingMs = pingMs;
+    pushTxEntry({
+      sig: sig,
+      playerColor: txPlayerColor,
+      playerName: txPlayerName,
+      type: "out",
+      pingMs,
     });
-  } catch (e) {
-    // Silently ignore ER tx failures (fire-and-forget)
+  } catch {
+    // Fire-and-forget
   }
 }
 
-export function useGameActions(
-  matchId: number | null,
-  sessionSigner: Keypair | null
-) {
-  const { publicKey, sendTransaction } = useGameWallet();
+export function useGameActions(matchId: number | null, sessionSigner: Keypair | null) {
+  const { publicKey, sendTransaction, signAllTransactions } = useGameWallet();
   const { baseConnection, erConnection } = useSolanaConnection();
   const programRef = useRef<Program | null>(null);
 
-  // Lazy init program
   const getProgram = useCallback(() => {
     if (!programRef.current) {
-      const provider = new AnchorProvider(
-        baseConnection,
-        {
-          publicKey: publicKey || PublicKey.default,
-          signTransaction: async (tx: any) => tx,
-          signAllTransactions: async (txs: any) => txs,
-        } as any,
-        { commitment: "processed" }
-      );
+      const provider = new AnchorProvider(baseConnection,
+        { publicKey: publicKey || PublicKey.default, signTransaction: async (tx: any) => tx, signAllTransactions: async (txs: any) => txs } as any,
+        { commitment: "processed" });
       programRef.current = new Program(idlJson as Idl, provider);
     }
     return programRef.current;
   }, [baseConnection, publicKey]);
 
+  const getPlayerWallets = useCallback(async (): Promise<PublicKey[]> => {
+    if (matchId === null) return [];
+    const program = getProgram();
+    const [matchPda] = findGameMatchPda(matchId);
+    try { const d = await (program.account as any).gameMatch.fetch(matchPda); return d.players.map((p: any) => p.wallet as PublicKey); }
+    catch { return []; }
+  }, [matchId, getProgram]);
+
   // --- Profile ---
 
   const fetchProfile = useCallback(async () => {
     if (!publicKey) return null;
-    const program = getProgram();
-    const [profilePda] = findPlayerProfilePda(publicKey);
-    try {
-      return await (program.account as any).playerProfile.fetch(profilePda);
-    } catch {
-      return null;
-    }
+    const [pda] = findPlayerProfilePda(publicKey);
+    try { return await (getProgram().account as any).playerProfile.fetch(pda); } catch { return null; }
   }, [publicKey, getProgram]);
 
   const buildCreateProfileIx = useCallback(async (name: string, sessionSignerPubkey: PublicKey) => {
     if (!publicKey) return null;
-    const program = getProgram();
-    const [profilePda] = findPlayerProfilePda(publicKey);
-
-    return program.methods
-      .createProfile(name, sessionSignerPubkey)
-      .accounts({
-        player: publicKey,
-        playerProfile: profilePda,
-      })
-      .instruction();
+    const [pda] = findPlayerProfilePda(publicKey);
+    return getProgram().methods.createProfile(name, sessionSignerPubkey).accounts({ player: publicKey, playerProfile: pda }).instruction();
   }, [publicKey, getProgram]);
 
-  // --- Fetch helpers ---
+  const buildUpdateProfileIx = useCallback(async (name: string | undefined, sessionSignerPubkey: PublicKey | undefined) => {
+    if (!publicKey) return null;
+    const [pda] = findPlayerProfilePda(publicKey);
+    return getProgram().methods.updateProfile(name ?? null, sessionSignerPubkey ?? null).accounts({ player: publicKey, playerProfile: pda }).instruction();
+  }, [publicKey, getProgram]);
+
+  // --- Queue ---
 
   const fetchQueue = useCallback(async () => {
-    const program = getProgram();
-    const [queuePda] = findMatchQueuePda();
-    try {
-      return await (program.account as any).matchQueue.fetch(queuePda);
-    } catch {
-      return null;
-    }
+    const [pda] = findMatchQueuePda();
+    try { return await (getProgram().account as any).matchQueue.fetch(pda); } catch { return null; }
   }, [getProgram]);
 
-  const fetchMatch = useCallback(async (targetMatchId: number) => {
-    const program = getProgram();
-    const [matchPda] = findGameMatchPda(targetMatchId);
-    try {
-      return await (program.account as any).gameMatch.fetch(matchPda);
-    } catch {
-      return null;
-    }
+  const fetchMatch = useCallback(async (mid: number) => {
+    const [pda] = findGameMatchPda(mid);
+    try { return await (getProgram().account as any).gameMatch.fetch(pda); } catch { return null; }
   }, [getProgram]);
-
-  // --- Base layer actions (wallet signs) ---
 
   const initializeQueue = useCallback(async () => {
     if (!publicKey) return;
-    const program = getProgram();
-    const [queuePda] = findMatchQueuePda();
-    const ix = await program.methods
-      .initializeQueue()
-      .accounts({ payer: publicKey, matchQueue: queuePda })
-      .instruction();
-    const tx = new Transaction().add(ix);
-    await sendTransaction(tx, baseConnection, { skipPreflight: true });
+    const [pda] = findMatchQueuePda();
+    const ix = await getProgram().methods.initializeQueue().accounts({ payer: publicKey, matchQueue: pda }).instruction();
+    await sendTransaction(new Transaction().add(ix), baseConnection, { skipPreflight: true });
   }, [publicKey, sendTransaction, baseConnection, getProgram]);
 
   const ensureQueueInitialized = useCallback(async () => {
     if (!publicKey) return;
-    const program = getProgram();
-    const [queuePda] = findMatchQueuePda();
-    try {
-      await (program.account as any).matchQueue.fetch(queuePda);
-      // Already initialized
-    } catch {
-      console.log("Initializing MatchQueue...");
-      const ix = await program.methods
-        .initializeQueue()
-        .accounts({ payer: publicKey, matchQueue: queuePda })
-        .instruction();
-      const tx = new Transaction().add(ix);
-      const sig = await sendTransaction(tx, baseConnection, { skipPreflight: true });
+    const [pda] = findMatchQueuePda();
+    try { await (getProgram().account as any).matchQueue.fetch(pda); }
+    catch {
+      const ix = await getProgram().methods.initializeQueue().accounts({ payer: publicKey, matchQueue: pda }).instruction();
+      const sig = await sendTransaction(new Transaction().add(ix), baseConnection, { skipPreflight: true });
       await baseConnection.confirmTransaction(sig, "confirmed");
-      console.log("MatchQueue initialized");
     }
   }, [publicKey, sendTransaction, baseConnection, getProgram]);
 
@@ -164,342 +126,255 @@ export function useGameActions(
     const program = getProgram();
     const [queuePda] = findMatchQueuePda();
     const [profilePda] = findPlayerProfilePda(publicKey);
-
-    // Ensure queue exists first
     await ensureQueueInitialized();
 
     const queue = await (program.account as any).matchQueue.fetch(queuePda);
     const currentId = Number(queue.currentMatchId);
 
-    // Try to join existing open match
     if (currentId > 0) {
       const [matchPda] = findGameMatchPda(currentId);
       try {
-        const match = await (program.account as any).gameMatch.fetch(matchPda);
-        const phase = Object.keys(match.phase)[0];
-        const playerCount = match.playerCount;
-        const alreadyJoined = match.players.some(
-          (p: any) => p.wallet.toBase58() === publicKey.toBase58()
-        );
-
-        if (phase === "lobby" && playerCount < 5 && !alreadyJoined) {
-          // Join existing match
-          const joinIx = await program.methods
-            .joinMatch()
-            .accounts({
-              player: publicKey,
-              playerProfile: profilePda,
-              gameMatch: matchPda,
-            })
-            .instruction();
-
-          const tx = new Transaction().add(joinIx);
-          const sig = await sendTransaction(tx, baseConnection, { skipPreflight: true });
-          await baseConnection.confirmTransaction(sig, "confirmed");
-          return currentId;
+        const info = await baseConnection.getAccountInfo(matchPda);
+        const isDelegated = info?.owner.toBase58() === "DELeGGvXpWV2fqJUhqcF5ZSYMS4JTLjteaAMARRSaeSh";
+        if (!isDelegated && info) {
+          const match = await (program.account as any).gameMatch.fetch(matchPda);
+          const phase = Object.keys(match.phase)[0];
+          const alreadyJoined = match.players.some((p: any) => p.wallet.toBase58() === publicKey.toBase58());
+          if (alreadyJoined && phase === "lobby") return currentId;
+          if (phase === "lobby" && match.playerCount < 5 && !alreadyJoined) {
+            const ix = await program.methods.joinMatch().accounts({ player: publicKey, playerProfile: profilePda, gameMatch: matchPda }).instruction();
+            const sig = await sendTransaction(new Transaction().add(ix), baseConnection, { skipPreflight: true });
+            await baseConnection.confirmTransaction(sig, "confirmed");
+            return currentId;
+          }
         }
-      } catch {
-        // Match doesn't exist or is invalid, create new
-      }
+      } catch {}
     }
 
-    // No open match — create new + join
     const nextId = Number(queue.nextMatchId);
     const [matchPda] = findGameMatchPda(nextId);
-
-    const createIx = await program.methods
-      .createMatch()
-      .accounts({
-        host: publicKey,
-        matchQueue: queuePda,
-        gameMatch: matchPda,
-      })
-      .instruction();
-
-    const joinIx = await program.methods
-      .joinMatch()
-      .accounts({
-        player: publicKey,
-        playerProfile: profilePda,
-        gameMatch: matchPda,
-      })
-      .instruction();
-
-    const tx = new Transaction().add(createIx, joinIx);
-    const sig = await sendTransaction(tx, baseConnection, { skipPreflight: true });
+    const createIx = await program.methods.createMatch().accounts({ host: publicKey, matchQueue: queuePda, gameMatch: matchPda }).instruction();
+    const joinIx = await program.methods.joinMatch().accounts({ player: publicKey, playerProfile: profilePda, gameMatch: matchPda }).instruction();
+    const sig = await sendTransaction(new Transaction().add(createIx, joinIx), baseConnection, { skipPreflight: true });
     await baseConnection.confirmTransaction(sig, "confirmed");
     return nextId;
   }, [publicKey, sendTransaction, baseConnection, getProgram, ensureQueueInitialized]);
 
-  const delegateMatch = useCallback(
-    async (targetMatchId: number) => {
-      if (!publicKey) return;
-      const program = getProgram();
-      const [matchPda] = findGameMatchPda(targetMatchId);
+  // --- Delegation ---
 
-      const validator = SOLANA_CONFIG.magic.localValidator;
-      const ix = await program.methods
-        .delegateMatch(validator)
-        .accounts({ host: publicKey, gameMatch: matchPda })
-        .instruction();
+  const delegateMatch = useCallback(async (targetMatchId: number) => {
+    if (!publicKey) return;
+    const [matchPda] = findGameMatchPda(targetMatchId);
+    const validator = SOLANA_CONFIG.magic.localValidator;
+    const ix = await getProgram().methods.delegateMatch(validator).accounts({ payer: publicKey, gameMatch: matchPda }).instruction();
+    const sig = await sendTransaction(new Transaction().add(ix), baseConnection, { skipPreflight: true });
+    await baseConnection.confirmTransaction(sig, "confirmed");
+  }, [publicKey, sendTransaction, baseConnection, getProgram]);
 
-      const tx = new Transaction().add(ix);
-      const sig = await sendTransaction(tx, baseConnection, { skipPreflight: true });
+  const setupPrivateAccounts = useCallback(async (targetMatchId: number) => {
+    if (!publicKey || !isPer) return;
+    const program = getProgram();
+    const [matchPda] = findGameMatchPda(targetMatchId);
+    const validator = SOLANA_CONFIG.magic.localValidator;
+    const wallets = await getPlayerWallets();
+    if (wallets.length < 5) throw new Error("Game not full");
+
+    const secretPdas = wallets.map((w) => findPlayerSecretPda(targetMatchId, w)[0]);
+    const { blockhash } = await baseConnection.getLatestBlockhash();
+    const allTxs: Transaction[] = [];
+
+    const makeTx = (...ixs: any[]) => {
+      const tx = new Transaction(); ixs.forEach(ix => tx.add(ix));
+      tx.recentBlockhash = blockhash; tx.feePayer = publicKey; return tx;
+    };
+
+    // TX 1: Init secrets
+    allTxs.push(makeTx(await program.methods.initPlayerSecrets()
+      .accounts({ payer: publicKey, gameMatch: matchPda, playerSecret0: secretPdas[0], playerSecret1: secretPdas[1], playerSecret2: secretPdas[2], playerSecret3: secretPdas[3], playerSecret4: secretPdas[4] }).instruction()));
+
+    // TX 2: Delegate match
+    allTxs.push(makeTx(await program.methods.delegateMatch(validator).accounts({ payer: publicKey, gameMatch: matchPda }).instruction()));
+
+    // TX 3+: Delegate secrets (batch 4 per tx)
+    const delegateIxs: any[] = [];
+    for (const w of wallets) {
+      const [pda] = findPlayerSecretPda(targetMatchId, w);
+      delegateIxs.push(await program.methods.delegatePlayerSecret(new BN(targetMatchId), w, validator)
+        .accounts({ payer: publicKey, playerSecret: pda }).instruction());
+    }
+    for (let i = 0; i < delegateIxs.length; i += 4) {
+      allTxs.push(makeTx(...delegateIxs.slice(i, i + 4)));
+    }
+
+    console.log(`Signing ${allTxs.length} setup transactions...`);
+    const signedTxs = await signAllTransactions(allTxs);
+    for (let i = 0; i < signedTxs.length; i++) {
+      console.log(`Sending setup tx ${i + 1}/${signedTxs.length}...`);
+      const sig = await baseConnection.sendRawTransaction(signedTxs[i].serialize(), { skipPreflight: true });
       await baseConnection.confirmTransaction(sig, "confirmed");
-    },
-    [publicKey, sendTransaction, baseConnection, getProgram]
-  );
+    }
+  }, [publicKey, signAllTransactions, baseConnection, getProgram, getPlayerWallets]);
 
-  // --- Base layer VRF ---
+  // --- VRF ---
 
-  const requestStartVrfBaseLayer = useCallback(
-    async (targetMatchId: number) => {
-      if (!publicKey) return;
-      const program = getProgram();
-      const [matchPda] = findGameMatchPda(targetMatchId);
+  const requestStartVrfBaseLayer = useCallback(async (targetMatchId: number) => {
+    if (!publicKey) return;
+    const program = getProgram();
+    const [matchPda] = findGameMatchPda(targetMatchId);
+    const accounts: any = { payer: publicKey, gameMatch: matchPda, oracleQueue: SOLANA_CONFIG.vrfOracleQueue };
+    if (isPer) {
+      const wallets = await getPlayerWallets();
+      const secretPdas = wallets.map((w) => findPlayerSecretPda(targetMatchId, w)[0]);
+      Object.assign(accounts, { playerSecret0: secretPdas[0], playerSecret1: secretPdas[1], playerSecret2: secretPdas[2], playerSecret3: secretPdas[3], playerSecret4: secretPdas[4] });
+    }
+    const ix = await program.methods.requestStartVrf().accounts(accounts).instruction();
+    const sig = await sendTransaction(new Transaction().add(ix), baseConnection, { skipPreflight: true });
+    await baseConnection.confirmTransaction(sig, "confirmed");
+  }, [publicKey, sendTransaction, baseConnection, getProgram, getPlayerWallets]);
 
-      const ix = await program.methods
-        .requestStartVrf()
-        .accounts({
-          payer: publicKey,
-          gameMatch: matchPda,
-          oracleQueue: SOLANA_CONFIG.vrfOracleQueue,
-        })
-        .instruction();
-
-      const tx = new Transaction().add(ix);
-      const sig = await sendTransaction(tx, baseConnection, { skipPreflight: true });
-      await baseConnection.confirmTransaction(sig, "confirmed");
-    },
-    [publicKey, sendTransaction, baseConnection, getProgram]
-  );
-
-  const waitForGameReady = useCallback(
-    async (targetMatchId: number, timeoutMs: number = 30000) => {
-      const [matchPda] = findGameMatchPda(targetMatchId);
-      const program = getProgram();
-
-      return new Promise<void>((resolve, reject) => {
-        const timeout = setTimeout(() => {
-          baseConnection.removeAccountChangeListener(subId);
-          reject(new Error("Timed out waiting for game to be ready"));
-        }, timeoutMs);
-
-        const subId = baseConnection.onAccountChange(
-          matchPda,
-          (accountInfo) => {
-            try {
-              const decoded = (program as any).coder.accounts.decode("gameMatch", accountInfo.data);
-              const phase = Object.keys(decoded.phase)[0];
-              const vrfStatus = Object.keys(decoded.vrfStatus)[0];
-              console.log("Account changed - phase:", phase, "vrf:", vrfStatus);
-
-              if (phase === "playing" && vrfStatus === "fulfilled") {
-                clearTimeout(timeout);
-                baseConnection.removeAccountChangeListener(subId);
-                resolve();
-              }
-            } catch {}
-          },
-          "confirmed"
-        );
-
-        // Also check immediately in case it's already ready
-        (program.account as any).gameMatch.fetch(matchPda).then((data: any) => {
-          const phase = Object.keys(data.phase)[0];
-          const vrfStatus = Object.keys(data.vrfStatus)[0];
-          if (phase === "playing" && vrfStatus === "fulfilled") {
-            clearTimeout(timeout);
-            baseConnection.removeAccountChangeListener(subId);
-            resolve();
+  const waitForGameReady = useCallback(async (targetMatchId: number, timeoutMs: number = 30000) => {
+    const [matchPda] = findGameMatchPda(targetMatchId);
+    const program = getProgram();
+    return new Promise<void>((resolve, reject) => {
+      const timeout = setTimeout(() => { baseConnection.removeAccountChangeListener(subId); reject(new Error("Timeout")); }, timeoutMs);
+      const subId = baseConnection.onAccountChange(matchPda, (info) => {
+        try {
+          const d = (program as any).coder.accounts.decode("gameMatch", info.data);
+          if (Object.keys(d.phase)[0] === "playing" && Object.keys(d.vrfStatus)[0] === "fulfilled") {
+            clearTimeout(timeout); baseConnection.removeAccountChangeListener(subId); resolve();
           }
-        }).catch(() => {});
-      });
-    },
-    [getProgram, baseConnection]
-  );
-
-  // --- ER actions (session signer signs) ---
+        } catch {}
+      }, "confirmed");
+      (program.account as any).gameMatch.fetch(matchPda).then((d: any) => {
+        if (Object.keys(d.phase)[0] === "playing" && Object.keys(d.vrfStatus)[0] === "fulfilled") {
+          clearTimeout(timeout); baseConnection.removeAccountChangeListener(subId); resolve();
+        }
+      }).catch(() => {});
+    });
+  }, [getProgram, baseConnection]);
 
   const requestStartVrf = useCallback(async () => {
     if (!sessionSigner || matchId === null) return;
     const program = getProgram();
     const [matchPda] = findGameMatchPda(matchId);
+    const accounts: any = { payer: sessionSigner.publicKey, gameMatch: matchPda, oracleQueue: SOLANA_CONFIG.vrfOracleQueue };
+    if (isPer) {
+      const wallets = await getPlayerWallets();
+      const secretPdas = wallets.map((w) => findPlayerSecretPda(matchId, w)[0]);
+      Object.assign(accounts, { playerSecret0: secretPdas[0], playerSecret1: secretPdas[1], playerSecret2: secretPdas[2], playerSecret3: secretPdas[3], playerSecret4: secretPdas[4] });
+    }
+    const ix = await program.methods.requestStartVrf().accounts(accounts).instruction();
+    await sendSessionTx(erConnection, ix, sessionSigner);
+  }, [sessionSigner, matchId, erConnection, getProgram, getPlayerWallets]);
 
-    const ix = await program.methods
-      .requestStartVrf()
-      .accounts({
-        payer: sessionSigner.publicKey,
-        gameMatch: matchPda,
-        oracleQueue: SOLANA_CONFIG.vrfOracleQueue,
-      })
-      .instruction();
+  // --- Gameplay (all use GameAction: gameMatch + sessionSigner) ---
 
+  const movePlayer = useCallback(async (x: number, z: number) => {
+    if (!sessionSigner || matchId === null) return;
+    const [matchPda] = findGameMatchPda(matchId);
+    const ix = await getProgram().methods.movePlayer(Math.round(x * 10), Math.round(z * 10))
+      .accounts({ gameMatch: matchPda, sessionSigner: sessionSigner.publicKey }).instruction();
     await sendSessionTx(erConnection, ix, sessionSigner);
   }, [sessionSigner, matchId, erConnection, getProgram]);
 
-  const movePlayer = useCallback(
-    async (x: number, z: number) => {
-      if (!sessionSigner || matchId === null) return;
-      const program = getProgram();
-      const [matchPda] = findGameMatchPda(matchId);
+  const startTask = useCallback(async (taskIndex: number) => {
+    if (!sessionSigner || matchId === null || !publicKey) return;
+    const [matchPda] = findGameMatchPda(matchId);
+    let ix;
+    if (isPer) {
+      const [secretPda] = findPlayerSecretPda(matchId, publicKey);
+      ix = await getProgram().methods.startTask(taskIndex)
+        .accounts({ gameMatch: matchPda, sessionSigner: sessionSigner.publicKey, playerSecret: secretPda }).instruction();
+    } else {
+      ix = await getProgram().methods.startTask(taskIndex)
+        .accounts({ gameMatch: matchPda, sessionSigner: sessionSigner.publicKey }).instruction();
+    }
+    await sendSessionTx(erConnection, ix, sessionSigner);
+  }, [sessionSigner, matchId, publicKey, erConnection, getProgram]);
 
-      const ix = await program.methods
-        .movePlayer(Math.round(x * 10), Math.round(z * 10))
-        .accounts({
-          gameMatch: matchPda,
-          sessionSigner: sessionSigner.publicKey,
-        })
-        .instruction();
+  const completeTask = useCallback(async (taskIndex: number) => {
+    if (!sessionSigner || matchId === null || !publicKey) return;
+    const [matchPda] = findGameMatchPda(matchId);
+    let ix;
+    if (isPer) {
+      const [secretPda] = findPlayerSecretPda(matchId, publicKey);
+      ix = await getProgram().methods.completeTask(taskIndex)
+        .accounts({ gameMatch: matchPda, sessionSigner: sessionSigner.publicKey, playerSecret: secretPda }).instruction();
+    } else {
+      ix = await getProgram().methods.completeTask(taskIndex)
+        .accounts({ gameMatch: matchPda, sessionSigner: sessionSigner.publicKey }).instruction();
+    }
+    await sendSessionTx(erConnection, ix, sessionSigner);
+  }, [sessionSigner, matchId, publicKey, erConnection, getProgram]);
 
-      await sendSessionTx(erConnection, ix, sessionSigner);
-    },
-    [sessionSigner, matchId, erConnection, getProgram]
-  );
+  const rugPull = useCallback(async (targetIndex: number, targetWallet?: PublicKey) => {
+    if (!sessionSigner || matchId === null || !publicKey) return;
+    const [matchPda] = findGameMatchPda(matchId);
+    let ix;
+    if (isPer && targetWallet) {
+      const [attackerPda] = findPlayerSecretPda(matchId, publicKey);
+      const [targetPda] = findPlayerSecretPda(matchId, targetWallet);
+      ix = await getProgram().methods.rugPull(targetIndex)
+        .accounts({ gameMatch: matchPda, sessionSigner: sessionSigner.publicKey, attackerSecret: attackerPda, targetSecret: targetPda }).instruction();
+    } else {
+      ix = await getProgram().methods.rugPull(targetIndex)
+        .accounts({ gameMatch: matchPda, sessionSigner: sessionSigner.publicKey }).instruction();
+    }
+    await sendSessionTx(erConnection, ix, sessionSigner);
+  }, [sessionSigner, matchId, publicKey, erConnection, getProgram]);
 
-
-  const startTask = useCallback(
-    async (taskIndex: number) => {
-      if (!sessionSigner || matchId === null) return;
-      const program = getProgram();
-      const [matchPda] = findGameMatchPda(matchId);
-
-      const ix = await program.methods
-        .startTask(taskIndex)
-        .accounts({
-          gameMatch: matchPda,
-          sessionSigner: sessionSigner.publicKey,
-        })
-        .instruction();
-
-      await sendSessionTx(erConnection, ix, sessionSigner);
-    },
-    [sessionSigner, matchId, erConnection, getProgram]
-  );
-
-  const completeTask = useCallback(
-    async (taskIndex: number) => {
-      if (!sessionSigner || matchId === null) return;
-      const program = getProgram();
-      const [matchPda] = findGameMatchPda(matchId);
-
-      const ix = await program.methods
-        .completeTask(taskIndex)
-        .accounts({
-          gameMatch: matchPda,
-          sessionSigner: sessionSigner.publicKey,
-        })
-        .instruction();
-
-      await sendSessionTx(erConnection, ix, sessionSigner);
-    },
-    [sessionSigner, matchId, erConnection, getProgram]
-  );
-
-  const rugPull = useCallback(
-    async (targetIndex: number) => {
-      if (!sessionSigner || matchId === null) return;
-      const program = getProgram();
-      const [matchPda] = findGameMatchPda(matchId);
-
-      const ix = await program.methods
-        .rugPull(targetIndex)
-        .accounts({
-          gameMatch: matchPda,
-          sessionSigner: sessionSigner.publicKey,
-        })
-        .instruction();
-
-      await sendSessionTx(erConnection, ix, sessionSigner);
-    },
-    [sessionSigner, matchId, erConnection, getProgram]
-  );
-
-  const reportBody = useCallback(
-    async (bodyIndex: number) => {
-      if (!sessionSigner || matchId === null) return;
-      const program = getProgram();
-      const [matchPda] = findGameMatchPda(matchId);
-
-      const ix = await program.methods
-        .reportBody(bodyIndex)
-        .accounts({
-          gameMatch: matchPda,
-          sessionSigner: sessionSigner.publicKey,
-        })
-        .instruction();
-
-      await sendSessionTx(erConnection, ix, sessionSigner);
-    },
-    [sessionSigner, matchId, erConnection, getProgram]
-  );
+  const reportBody = useCallback(async (bodyIndex: number) => {
+    if (!sessionSigner || matchId === null) return;
+    const [matchPda] = findGameMatchPda(matchId);
+    const ix = await getProgram().methods.reportBody(bodyIndex)
+      .accounts({ gameMatch: matchPda, sessionSigner: sessionSigner.publicKey }).instruction();
+    await sendSessionTx(erConnection, ix, sessionSigner);
+  }, [sessionSigner, matchId, erConnection, getProgram]);
 
   const callEmergency = useCallback(async () => {
     if (!sessionSigner || matchId === null) return;
-    const program = getProgram();
     const [matchPda] = findGameMatchPda(matchId);
-
-    const ix = await program.methods
-      .callEmergency()
-      .accounts({
-        gameMatch: matchPda,
-        sessionSigner: sessionSigner.publicKey,
-      })
-      .instruction();
-
+    const ix = await getProgram().methods.callEmergency()
+      .accounts({ gameMatch: matchPda, sessionSigner: sessionSigner.publicKey }).instruction();
     await sendSessionTx(erConnection, ix, sessionSigner);
   }, [sessionSigner, matchId, erConnection, getProgram]);
 
-  const castVote = useCallback(
-    async (target: number) => {
-      if (!sessionSigner || matchId === null) return;
-      const program = getProgram();
-      const [matchPda] = findGameMatchPda(matchId);
-
-      const ix = await program.methods
-        .castVote(target)
-        .accounts({
-          gameMatch: matchPda,
-          sessionSigner: sessionSigner.publicKey,
-        })
-        .instruction();
-
-      await sendSessionTx(erConnection, ix, sessionSigner);
-    },
-    [sessionSigner, matchId, erConnection, getProgram]
-  );
+  const castVote = useCallback(async (target: number) => {
+    if (!sessionSigner || matchId === null || !publicKey) return;
+    const [matchPda] = findGameMatchPda(matchId);
+    let ix;
+    if (isPer) {
+      const [secretPda] = findPlayerSecretPda(matchId, publicKey);
+      const wallets = await getPlayerWallets();
+      const secretPdas = wallets.map((w) => findPlayerSecretPda(matchId, w)[0]);
+      ix = await getProgram().methods.castVote(target)
+        .accounts({ gameMatch: matchPda, sessionSigner: sessionSigner.publicKey, playerSecret: secretPda, playerSecret0: secretPdas[0], playerSecret1: secretPdas[1], playerSecret2: secretPdas[2], playerSecret3: secretPdas[3], playerSecret4: secretPdas[4] }).instruction();
+    } else {
+      ix = await getProgram().methods.castVote(target)
+        .accounts({ gameMatch: matchPda, sessionSigner: sessionSigner.publicKey }).instruction();
+    }
+    await sendSessionTx(erConnection, ix, sessionSigner);
+  }, [sessionSigner, matchId, publicKey, erConnection, getProgram, getPlayerWallets]);
 
   const endVoting = useCallback(async () => {
     if (!sessionSigner || matchId === null) return;
-    const program = getProgram();
     const [matchPda] = findGameMatchPda(matchId);
-
-    const ix = await program.methods
-      .endVoting()
-      .accounts({ gameMatch: matchPda })
-      .instruction();
-
+    let ix;
+    if (isPer) {
+      const wallets = await getPlayerWallets();
+      const secretPdas = wallets.map((w) => findPlayerSecretPda(matchId, w)[0]);
+      ix = await getProgram().methods.endVoting()
+        .accounts({ gameMatch: matchPda, playerSecret0: secretPdas[0], playerSecret1: secretPdas[1], playerSecret2: secretPdas[2], playerSecret3: secretPdas[3], playerSecret4: secretPdas[4] }).instruction();
+    } else {
+      ix = await getProgram().methods.endVoting().accounts({ gameMatch: matchPda }).instruction();
+    }
     await sendSessionTx(erConnection, ix, sessionSigner);
-  }, [sessionSigner, matchId, erConnection, getProgram]);
+  }, [sessionSigner, matchId, erConnection, getProgram, getPlayerWallets]);
 
   return {
-    fetchProfile,
-    buildCreateProfileIx,
-    fetchQueue,
-    fetchMatch,
-    initializeQueue,
-    joinQueue,
-    delegateMatch,
-    requestStartVrfBaseLayer,
-    waitForGameReady,
-    requestStartVrf,
-    movePlayer,
-    startTask,
-    completeTask,
-    rugPull,
-    reportBody,
-    callEmergency,
-    castVote,
-    endVoting,
+    fetchProfile, buildCreateProfileIx, buildUpdateProfileIx, fetchQueue, fetchMatch,
+    initializeQueue, joinQueue, delegateMatch, setupPrivateAccounts,
+    requestStartVrfBaseLayer, waitForGameReady, requestStartVrf,
+    movePlayer, startTask, completeTask, rugPull, reportBody, callEmergency, castVote, endVoting,
   };
 }

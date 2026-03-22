@@ -6,6 +6,8 @@ const erRpcUrl =
   process.env.NEXT_PUBLIC_ER_RPC_URL ?? "http://127.0.0.1:7799";
 const erWsUrl =
   process.env.NEXT_PUBLIC_ER_WS_URL ?? "ws://127.0.0.1:7800";
+const teeRpcUrl =
+  process.env.NEXT_PUBLIC_TEE_RPC_URL ?? erRpcUrl; // TEE endpoint for private accounts (defaults to ER on localnet)
 const programIdStr =
   process.env.NEXT_PUBLIC_PROGRAM_ID ?? "BceaWhVYrWhRZVzaoKubsurGbLuwkVaqfmJieLgzZvkr";
 
@@ -16,6 +18,7 @@ export const SOLANA_CONFIG = {
   rpcUrl,
   erRpcUrl,
   erWsUrl,
+  teeRpcUrl,
   commitment: (isLocal ? "processed" : "confirmed") as Commitment,
   erCommitment: "processed" as Commitment,
   isLocal,
@@ -30,6 +33,7 @@ export const SOLANA_CONFIG = {
         )
       : null,
   },
+  permissionProgram: new PublicKey("BTWAqWNBmF2TboMh3fxMJfgR16xGHYD7Kgr2dPwbRPBi"),
   vrfOracleQueue: new PublicKey(
     process.env.NEXT_PUBLIC_VRF_ORACLE_QUEUE ??
       "GKE6d7iv8kCBrsxr78W3xVdjGLLLJnxsGiuzrsZCGEvb"

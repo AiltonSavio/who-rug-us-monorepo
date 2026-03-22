@@ -16,10 +16,11 @@ no-idl = []
 no-log-ix-name = []
 idl-build = ["anchor-lang/idl-build"]
 mock-vrf = []
+per-enabled = []
 
 [dependencies]
 anchor-lang = { version = "0.32.0", features = ["init-if-needed"] }
-ephemeral-rollups-sdk = { version = "0.7.3", features = ["anchor", "disable-realloc"] }
+ephemeral-rollups-sdk = { version = "0.7.3", features = ["anchor", "disable-realloc", "access-control"] }
 ephemeral-vrf-sdk = { version = "0.2.3", features = ["anchor"] }
 
 [lints.rust]

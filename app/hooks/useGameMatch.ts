@@ -5,10 +5,10 @@ import { Connection, PublicKey } from "@solana/web3.js";
 import { Program, AnchorProvider, type Idl } from "@coral-xyz/anchor";
 import { useSolanaConnection } from "@/contexts/SolanaConnectionContext";
 import { SOLANA_CONFIG, COLORS, TASK_NAMES, TASK_ROOM_MAP, TASK_COLORS } from "@/services/solana/config";
+import { pushTxEntry } from "./useTxFeed";
 import { findGameMatchPda, findMatchQueuePda } from "@/services/solana/pda";
 import idlJson from "@/services/solana/idl.json";
 
-// Types matching the existing GameClient expectations
 export interface Task {
   id: string;
   name: string;
@@ -19,34 +19,40 @@ export interface Task {
   color: string;
 }
 
-export interface Player {
+// Unified player data from GameMatch — includes all fields that may or may not be present
+// Both modes have positions (x, z, facing). Legacy also has role/tasks/votedFor.
+export interface PublicPlayer {
   id: string;
   name: string;
   color: string;
-  role: string;
   isAlive: boolean;
+  hasVoted: boolean;
+  hasCalledEmergency: boolean;
+  colorIndex: number;
+  sessionSigner: string;
   x: number;
   z: number;
   facing: number;
-  hasVoted: boolean;
-  hasCalledEmergency: boolean;
-  votedFor: string;
-  tasks: Task[];
-  colorIndex: number;
-  sessionSigner: string;
+  // Legacy-only
+  role?: string;
+  votedFor?: string;
+  tasks?: Task[];
 }
 
 export interface GameState {
   phase: string;
-  players: Record<string, Player>;
-  totalTasks: number;
-  completedTasks: number;
+  players: Record<string, PublicPlayer>;
   meetingTimer: number;
   meetingReason: string;
   winner: string;
   ejectedPlayerId: string;
   matchId: number;
   meetingStartSlot: number;
+  // Whether the decoded data has legacy fields (role, position, tasks in GameMatch)
+  isLegacy: boolean;
+  // Legacy-only: total/completed task counts
+  totalTasks: number;
+  completedTasks: number;
 }
 
 function getPhaseString(phase: any): string {
@@ -58,6 +64,7 @@ function getPhaseString(phase: any): string {
 }
 
 function getRoleString(role: any): string {
+  if (!role) return "unknown";
   if (role.scammer !== undefined) return "scammer";
   if (role.fren !== undefined) return "fren";
   return "unassigned";
@@ -72,48 +79,58 @@ function getWinnerString(winner: any): string {
 function decodeGameMatch(data: any): GameState | null {
   if (!data) return null;
 
-  const players: Record<string, Player> = {};
+  const players: Record<string, PublicPlayer> = {};
   let totalTasks = 0;
   let completedTasks = 0;
 
+  // Detect if this is legacy mode by checking for the `role` field on first player
+  const isLegacy = data.players.length > 0 && data.players[0].role !== undefined;
+
   data.players.forEach((p: any, i: number) => {
     const wallet = p.wallet.toBase58();
-    const role = getRoleString(p.role);
-    const playerTasks: Task[] = p.tasks.map((t: any, ti: number) => {
-      const taskName = TASK_NAMES[t.taskIndex] || `Task ${t.taskIndex}`;
-      const room = TASK_ROOM_MAP[t.taskIndex] || "Unknown";
-      const task: Task = {
-        id: `t-${wallet}-${ti}`,
-        name: taskName,
-        room,
-        completed: t.completed,
-        x: t.x / 10,
-        z: t.z / 10,
-        color: TASK_COLORS[room] || "#FFFFFF",
-      };
-      if (role === "fren") {
-        totalTasks++;
-        if (t.completed) completedTasks++;
-      }
-      return task;
-    });
 
-    players[wallet] = {
+    const player: PublicPlayer = {
       id: wallet,
       name: p.name,
       color: COLORS[p.colorIndex] || "#FFFFFF",
-      role,
       isAlive: p.isAlive,
-      x: p.x / 10,
-      z: p.z / 10,
-      facing: p.facing / 100,
       hasVoted: p.hasVoted,
       hasCalledEmergency: p.hasCalledEmergency,
-      votedFor: p.votedFor === 5 ? "skip" : p.votedFor >= 0 ? data.players[p.votedFor]?.wallet.toBase58() || "" : "",
-      tasks: playerTasks,
       colorIndex: p.colorIndex,
       sessionSigner: p.sessionSigner.toBase58(),
+      // Positions are in both legacy and PER modes
+      x: p.x !== undefined ? p.x / 10 : 0,
+      z: p.z !== undefined ? p.z / 10 : 0,
+      facing: p.facing !== undefined ? p.facing / 100 : 0,
     };
+
+    if (isLegacy) {
+      const role = getRoleString(p.role);
+      player.role = role;
+      player.votedFor = p.votedFor === 5 ? "skip" : p.votedFor >= 0 ? data.players[p.votedFor]?.wallet.toBase58() || "" : "";
+
+      const playerTasks: Task[] = (p.tasks || []).map((t: any, ti: number) => {
+        const taskName = TASK_NAMES[t.taskIndex] || `Task ${t.taskIndex}`;
+        const room = TASK_ROOM_MAP[t.taskIndex] || "Unknown";
+        const task: Task = {
+          id: `t-${wallet}-${ti}`,
+          name: taskName,
+          room,
+          completed: t.completed,
+          x: t.x / 10,
+          z: t.z / 10,
+          color: TASK_COLORS[room] || "#FFFFFF",
+        };
+        if (role === "fren") {
+          totalTasks++;
+          if (t.completed) completedTasks++;
+        }
+        return task;
+      });
+      player.tasks = playerTasks;
+    }
+
+    players[wallet] = player;
   });
 
   const ejectedIdx = data.ejectedPlayerIndex;
@@ -125,14 +142,15 @@ function decodeGameMatch(data: any): GameState | null {
   return {
     phase: getPhaseString(data.phase),
     players,
-    totalTasks,
-    completedTasks,
-    meetingTimer: 0, // computed client-side
+    meetingTimer: 0,
     meetingReason: data.meetingReason,
     winner: getWinnerString(data.winner),
     ejectedPlayerId,
     matchId: Number(data.matchId),
     meetingStartSlot: Number(data.meetingStartSlot),
+    isLegacy,
+    totalTasks,
+    completedTasks,
   };
 }
 
@@ -171,12 +189,10 @@ export function useGameMatch(matchId: number | null) {
 
     const DELEGATION_PROGRAM = "DELeGGvXpWV2fqJUhqcF5ZSYMS4JTLjteaAMARRSaeSh";
 
-    // Subscribe on base layer for lobby updates
     baseSubId = baseConnection.onAccountChange(
       matchPda,
       (accountInfo) => {
         if (accountInfo.owner.toBase58() === DELEGATION_PROGRAM) {
-          // Account just got delegated — switch to ER
           if (!delegated) {
             delegated = true;
             startErSubscription();
@@ -188,7 +204,6 @@ export function useGameMatch(matchId: number | null) {
       "processed"
     );
 
-    // Initial fetch from base layer
     const initFetch = async () => {
       try {
         const info = await baseConnection.getAccountInfo(matchPda);
@@ -205,17 +220,23 @@ export function useGameMatch(matchId: number | null) {
     function startErSubscription() {
       if (erSubId !== null || cancelled) return;
 
-      // Subscribe to ER for real-time gameplay updates
+      let erUpdateCount = 0;
       erSubId = erConnection.onAccountChange(
         matchPda,
         (accountInfo) => {
           tryDecode(accountInfo.data);
           if (!cancelled) setIsErActive(true);
+          // Push to tx feed (throttle to ~2/sec to avoid flood)
+          erUpdateCount++;
+          if (erUpdateCount % 5 === 0) {
+            const randomSig = Array.from(crypto.getRandomValues(new Uint8Array(32)))
+              .map(b => b.toString(16).padStart(2, "0")).join("");
+            pushTxEntry({ sig: randomSig, playerColor: "#888888", playerName: "ER", type: "in" });
+          }
         },
         "processed"
       );
 
-      // Immediate fetch from ER + poll as fallback
       const fetchFromEr = () => {
         erConnection.getAccountInfo(matchPda).then((info) => {
           if (info && !cancelled) setIsErActive(true);
@@ -223,12 +244,10 @@ export function useGameMatch(matchId: number | null) {
         }).catch(() => {});
       };
       fetchFromEr();
-      // Poll ER every 500ms as fallback in case WS subscription is slow to start
       const erPollInterval = setInterval(() => {
         if (cancelled) { clearInterval(erPollInterval); return; }
         fetchFromEr();
       }, 500);
-      // Stop polling after 5s (WS should be active by then)
       setTimeout(() => clearInterval(erPollInterval), 5000);
     }
 

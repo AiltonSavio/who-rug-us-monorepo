@@ -124,8 +124,12 @@ export function CharacterModel({ player, isLocal, characterModel, visible, ruggi
         lastFaceAngle.current = null; // Reset so it uses player.facing until next move
       }
       initialized.current = true;
+    } else if (isLocal) {
+      // Snap local player exactly to predicted path (which is already smoothed)
+      ref.current.position.x = targetX;
+      ref.current.position.z = targetZ;
     } else {
-      const alpha = 1 - Math.pow(1 - (isLocal ? 0.4 : 0.15), delta * 60);
+      const alpha = 1 - Math.pow(1 - 0.15, delta * 60);
       ref.current.position.x = THREE.MathUtils.lerp(ref.current.position.x, targetX, alpha);
       ref.current.position.z = THREE.MathUtils.lerp(ref.current.position.z, targetZ, alpha);
     }
@@ -141,7 +145,8 @@ export function CharacterModel({ player, isLocal, characterModel, visible, ruggi
     if (speed > smoothedVelocity.current) {
       smoothedVelocity.current = speed;
     } else {
-      smoothedVelocity.current = THREE.MathUtils.lerp(smoothedVelocity.current, speed, 0.15);
+      const velocityAlpha = 1 - Math.pow(1 - 0.15, delta * 60);
+      smoothedVelocity.current = THREE.MathUtils.lerp(smoothedVelocity.current, speed, velocityAlpha);
     }
     const isMoving = smoothedVelocity.current > 0.3;
 
@@ -174,7 +179,8 @@ export function CharacterModel({ player, isLocal, characterModel, visible, ruggi
         // While moving, use lastFaceAngle (updated from deltas)
       }
       const diff = ((targetAngle - ref.current.rotation.y + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
-      ref.current.rotation.y += diff * 0.12;
+      const rotAlpha = 1 - Math.pow(1 - 0.12, delta * 60);
+      ref.current.rotation.y += diff * rotAlpha;
     } else {
       if (currentAnim.current !== "die" && animations.die) {
         const prev = animations[currentAnim.current];

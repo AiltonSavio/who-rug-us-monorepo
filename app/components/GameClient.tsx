@@ -9,8 +9,11 @@ import * as THREE from "three";
 import { CharacterModel, getCharacterForPlayer, preloadCharacters } from "./game/CharacterModel";
 import { CharacterIcon } from "./game/CharacterIcon";
 import { OfficeMap, getPlayerRoom } from "./game/OfficeMap";
-import { useGameMatch, type GameState, type Player, type Task } from "@/hooks/useGameMatch";
-import { useGameActions } from "@/hooks/useGameActions";
+import { useGameState, type MergedGameState as GameState, type Player } from "@/hooks/useGameState";
+import { type Task } from "@/hooks/useGameMatch";
+import { useGameActions, setTxContext, getLastPing } from "@/hooks/useGameActions";
+import { TxThroughput } from "./game/TxThroughput";
+import { PublicKey, Connection } from "@solana/web3.js";
 import { SOLANA_CONFIG, COLORS } from "@/services/solana/config";
 import { useChat } from "@/hooks/useChat";
 
@@ -148,6 +151,7 @@ function LocalPlayerController({
   const [, getKeys] = useKeyboardControls();
   const speed = 5;
   const initialized = useRef(false);
+  const lastServerPos = useRef({ x: 0, z: 0 });
   const interpolatedTarget = useRef(new THREE.Vector3(0, 0, 0));
   const lastSendTime = useRef(0);
   const lastStateUpdateTime = useRef(0);
@@ -157,10 +161,17 @@ function LocalPlayerController({
   useFrame((state, delta) => {
     if (!localPlayer || !localPlayer.isAlive || frozen) return;
 
-    // Sync predicted position from server on first frame or when teleported
+    // Detect server-side position jump (e.g. seat assignment, meeting teleport)
+    const serverMoved = localPlayer.x !== lastServerPos.current.x || localPlayer.z !== lastServerPos.current.z;
+    lastServerPos.current = { x: localPlayer.x, z: localPlayer.z };
+
+    // Sync on first frame, or when server position jumps while player isn't moving
     const predDx = localPlayer.x - predictedPosRef.current.x;
     const predDz = localPlayer.z - predictedPosRef.current.z;
-    if (!initialized.current || (predDx * predDx + predDz * predDz) > 9) {
+    const shouldSync = !initialized.current
+      || (serverMoved && !wasMoving.current && (predDx * predDx + predDz * predDz) > 1)
+      || (predDx * predDx + predDz * predDz) > 225;
+    if (shouldSync) {
       predictedPosRef.current = { x: localPlayer.x, z: localPlayer.z };
       interpolatedTarget.current.set(localPlayer.x, 0, localPlayer.z);
       state.camera.position.set(localPlayer.x, 12, localPlayer.z + 8.5);
@@ -202,9 +213,10 @@ function LocalPlayerController({
 
       predictedPosRef.current = { x: newX, z: newZ };
 
-      // Throttle network updates (~10Hz / every 100ms for ER)
+      // Throttle network updates (~2Hz for devnet high latency, ~10Hz for local)
+      const sendInterval = SOLANA_CONFIG.isLocal ? 0.1 : 0.5;
       const now = state.clock.elapsedTime;
-      if (now - lastSendTime.current > 0.1) {
+      if (now - lastSendTime.current > sendInterval) {
         onMovePlayer(newX, newZ);
         lastSendTime.current = now;
       }
@@ -218,14 +230,15 @@ function LocalPlayerController({
         lastRoom.current = currentRoom;
       }
     } else {
-      // Gently reconcile with server position when idle
-      // Use a larger deadzone to ensure we definitely stop moving
+      // Gently reconcile with server position ONLY when idle and difference is notable
       const diffX = localPlayer.x - predictedPosRef.current.x;
       const diffZ = localPlayer.z - predictedPosRef.current.z;
-      
-      if (Math.abs(diffX) > 0.05 || Math.abs(diffZ) > 0.05) {
-        predictedPosRef.current.x = THREE.MathUtils.lerp(predictedPosRef.current.x, localPlayer.x, 0.02);
-        predictedPosRef.current.z = THREE.MathUtils.lerp(predictedPosRef.current.z, localPlayer.z, 0.02);
+      const diffSq = diffX * diffX + diffZ * diffZ;
+
+      if (diffSq > 0.25) { // Only reconcile if >0.5 units off
+        const reconcileAlpha = 1 - Math.pow(1 - 0.05, delta * 60);
+        predictedPosRef.current.x = THREE.MathUtils.lerp(predictedPosRef.current.x, localPlayer.x, reconcileAlpha);
+        predictedPosRef.current.z = THREE.MathUtils.lerp(predictedPosRef.current.z, localPlayer.z, reconcileAlpha);
       }
       
       const now = state.clock.elapsedTime;
@@ -239,13 +252,14 @@ function LocalPlayerController({
     const px = predictedPosRef.current.x;
     const pz = predictedPosRef.current.z;
 
-    state.camera.position.x = THREE.MathUtils.lerp(state.camera.position.x, px, 0.1);
-    state.camera.position.z = THREE.MathUtils.lerp(state.camera.position.z, pz + 8.5, 0.1);
+    const camAlpha = 1 - Math.pow(1 - 0.1, delta * 60);
+    state.camera.position.x = THREE.MathUtils.lerp(state.camera.position.x, px, camAlpha);
+    state.camera.position.z = THREE.MathUtils.lerp(state.camera.position.z, pz + 8.5, camAlpha);
     state.camera.position.y = 12;
     
     // Smoothly interpolate the look-at target
-    interpolatedTarget.current.x = THREE.MathUtils.lerp(interpolatedTarget.current.x, px, 0.1);
-    interpolatedTarget.current.z = THREE.MathUtils.lerp(interpolatedTarget.current.z, pz, 0.1);
+    interpolatedTarget.current.x = THREE.MathUtils.lerp(interpolatedTarget.current.x, px, camAlpha);
+    interpolatedTarget.current.z = THREE.MathUtils.lerp(interpolatedTarget.current.z, pz, camAlpha);
 
     state.camera.lookAt(interpolatedTarget.current.x, 0, interpolatedTarget.current.z);
   });
@@ -256,10 +270,19 @@ function LocalPlayerController({
 // --- Main Component ---
 export default function GameClient({ user, sessionSigner }: { user: any; sessionSigner: import("@solana/web3.js").Keypair }) {
   const { publicKey, disconnect } = useGameWallet();
-  const [matchId, setMatchId] = useState<number | null>(null);
+  const [matchId, setMatchIdState] = useState<number | null>(() => {
+    if (typeof window === "undefined") return null;
+    const stored = sessionStorage.getItem("who-rug-us-match-id");
+    return stored ? Number(stored) : null;
+  });
+  const setMatchId = useCallback((id: number | null) => {
+    if (id !== null) sessionStorage.setItem("who-rug-us-match-id", String(id));
+    else sessionStorage.removeItem("who-rug-us-match-id");
+    setMatchIdState(id);
+  }, []);
   const [joining, setJoining] = useState(false);
   const [queuePreview, setQueuePreview] = useState<{ playerCount: number; matchId: number } | null>(null);
-  const { gameState, isErActive } = useGameMatch(matchId);
+  const { gameState, isErActive } = useGameState(matchId, publicKey);
 
   const actions = useGameActions(matchId, sessionSigner);
 
@@ -302,6 +325,21 @@ export default function GameClient({ user, sessionSigner }: { user: any; session
   const localRole = localPlayer?.role || "unassigned";
 
   const localPlayerColor = localPlayer?.color || "#FFFFFF";
+
+  // Set tx feed context so outgoing txs show this player's color/name
+  useEffect(() => {
+    if (localPlayer) setTxContext(localPlayer.color, localPlayer.name);
+  }, [localPlayer?.color, localPlayer?.name]);
+
+  // Track ping for the throughput overlay
+  const [erPing, setErPing] = useState<number | null>(null);
+  useEffect(() => {
+    const interval = setInterval(() => {
+      const p = getLastPing();
+      if (p !== null) setErPing(p);
+    }, 500);
+    return () => clearInterval(interval);
+  }, []);
   const allPlayerWallets = useMemo(
     () => (gameState ? Object.keys(gameState.players) : []),
     [gameState?.phase, Object.keys(gameState?.players || {}).length]
@@ -360,6 +398,16 @@ export default function GameClient({ user, sessionSigner }: { user: any; session
   const [predictedPos, setPredictedPos] = useState<{ x: number; z: number } | null>(null);
   const predictedPosRef = useRef<{ x: number; z: number }>({ x: 0, z: 0 });
   const hasMovedRef = useRef(false);
+
+  // Init predicted position from server when player data first arrives
+  const posInitialized = useRef(false);
+  useEffect(() => {
+    if (localPlayer && !posInitialized.current && (localPlayer.x !== 0 || localPlayer.z !== 0)) {
+      predictedPosRef.current = { x: localPlayer.x, z: localPlayer.z };
+      setPredictedPos({ x: localPlayer.x, z: localPlayer.z });
+      posInitialized.current = true;
+    }
+  }, [localPlayer?.x, localPlayer?.z]);
   // Deaths only revealed during meetings, not in real-time
   const [knownDead, setKnownDead] = useState<Set<string>>(new Set());
   const [ruggedScreen, setRuggedScreen] = useState(false);
@@ -382,14 +430,12 @@ export default function GameClient({ user, sessionSigner }: { user: any; session
       // If we're the ejected player, the ejection reveal will handle it
       const wasEjected = gameState.ejectedPlayerId === localPlayerId;
       if (!wasEjected) {
-        // Got rugged — show death screen, then reload
+        // Got rugged — show death screen (stay as spectator until game ends)
         setTimeout(() => {
           if (gamePhaseRef.current === "ended") return;
           setRuggedScreen(true);
-          setTimeout(() => {
-            if (gamePhaseRef.current === "ended") return;
-            window.location.reload();
-          }, 4000);
+          // Clear rugged screen after 4s, player stays as spectator
+          setTimeout(() => setRuggedScreen(false), 4000);
         }, 1000);
       }
     }
@@ -402,13 +448,9 @@ export default function GameClient({ user, sessionSigner }: { user: any; session
 
   useEffect(() => {
     if (!gameState || !localPlayer) return;
+    // Ejected player stays as spectator until game ends (no reload)
     if (gameState.ejectedPlayerId === localPlayerId && !localPlayer.isAlive) {
-      setTimeout(() => {
-        // If game ended, let the end screen show — don't reload
-        if (gamePhaseRef.current !== "ended") {
-          window.location.reload();
-        }
-      }, 5500);
+      // Just stay and watch — game end screen will show when match concludes
     }
   }, [gameState?.ejectedPlayerId, localPlayer?.isAlive]);
 
@@ -457,37 +499,50 @@ export default function GameClient({ user, sessionSigner }: { user: any; session
   }, [publicKey, sessionSigner, joining, actions]);
 
   // Auto-start when 5 players have joined (last player triggers)
-  // Localnet: VRF on base layer → wait for fulfillment → delegate to ER
-  // Devnet: delegate to ER → VRF on ER
   const delegatedRef = useRef(false);
   useEffect(() => {
     if (!gameState || !publicKey || !sessionSigner || delegatedRef.current) return;
+    if (matchId === null) return;
+
+    // If game is already past lobby (playing/voting/ended), we're resuming — skip setup
+    if (gameState.phase !== "lobby") {
+      delegatedRef.current = true;
+      return;
+    }
+
     const playerCount = Object.keys(gameState.players).length;
     const playerKeys = Object.keys(gameState.players);
     const isLastPlayer = playerKeys[playerKeys.length - 1] === localPlayerId;
 
-    if (gameState.phase === "lobby" && playerCount === 5 && isLastPlayer) {
+    if (playerCount === 5 && isLastPlayer) {
       delegatedRef.current = true;
+
+      // Check if match is already delegated (setup already done)
       const startGame = async () => {
         try {
-          if (matchId === null) return;
+          const { findGameMatchPda } = await import("@/services/solana/pda");
+          const conn = new Connection(SOLANA_CONFIG.rpcUrl);
+          const [matchPda] = findGameMatchPda(matchId);
+          const info = await conn.getAccountInfo(matchPda);
+          const isDelegated = info?.owner.toBase58() === "DELeGGvXpWV2fqJUhqcF5ZSYMS4JTLjteaAMARRSaeSh";
+
+          if (isDelegated) {
+            console.log("Match already delegated, skipping setup.");
+            return;
+          }
 
           if (SOLANA_CONFIG.isLocal) {
-            // LOCALNET: VRF on base layer, wait for fulfillment, then delegate
             console.log("Requesting VRF on base layer (localnet)...");
             await actions.requestStartVrfBaseLayer(matchId);
-
             console.log("Waiting for VRF fulfillment + phase change...");
             await actions.waitForGameReady(matchId, 30_000);
             console.log("Game ready! Delegating to ER...");
             await actions.delegateMatch(matchId);
-            // Wait for ER to clone the account
             await new Promise((r) => setTimeout(r, 3000));
             console.log("Match delegated to ER!");
           } else {
-            // DEVNET: delegate first, then VRF on ER
-            console.log("Delegating match to ER...");
-            await actions.delegateMatch(matchId);
+            console.log("Setting up private accounts (1 wallet approval)...");
+            await actions.setupPrivateAccounts(matchId);
             await new Promise((r) => setTimeout(r, 3000));
             console.log("Requesting VRF for game start...");
             await actions.requestStartVrf();
@@ -920,7 +975,10 @@ export default function GameClient({ user, sessionSigner }: { user: any; session
             boxShadow: "0 0 20px rgba(0, 212, 255, 0.8)",
           }}
           whileTap={{ scale: 0.95 }}
-          onClick={() => window.location.reload()}
+          onClick={() => {
+            sessionStorage.removeItem("who-rug-us-match-id");
+            window.location.reload();
+          }}
           className="px-8 py-4 bg-[#00D4FF] text-black font-bold rounded-lg text-xl uppercase tracking-wider z-10 border-2 border-transparent hover:border-white glitch-button glitch-button-blue"
           data-text="PLAY AGAIN"
         >
@@ -959,7 +1017,7 @@ export default function GameClient({ user, sessionSigner }: { user: any; session
     // Check for rug targets (if scammer)
     if (localRole === "scammer") {
       Object.values(gameState.players).forEach(p => {
-        if (p.isAlive && p.id !== localPlayerId && p.role !== "scammer") {
+        if (p.isAlive && p.id !== localPlayerId) {
           const dist = Math.sqrt(Math.pow(localPlayer.x - p.x, 2) + Math.pow(localPlayer.z - p.z, 2));
           if (dist < 3) {
             canRug = true;
@@ -1131,6 +1189,8 @@ export default function GameClient({ user, sessionSigner }: { user: any; session
 
         {/* 3D View (Left) */}
         <div className="flex-1 relative" style={{ zIndex: activeTaskModal ? 0 : 'auto' }}>
+          {/* ER Throughput Overlay */}
+          <TxThroughput ping={erPing} />
           <Canvas shadows={{ type: THREE.PCFShadowMap }} camera={{ position: [0, 10, 10], fov: 50 }}>
             <ambientLight intensity={0.8} />
             <directionalLight 
@@ -1155,6 +1215,14 @@ export default function GameClient({ user, sessionSigner }: { user: any; session
             {localPlayer?.tasks && (
               <TaskMarkers tasks={localPlayer.tasks} />
             )}
+
+            <LocalPlayerController
+              onMovePlayer={(x, z) => actions.movePlayer(x, z)}
+              localPlayer={localPlayer || null}
+              frozen={movementFrozen}
+              onPredictedMove={(x, z) => { hasMovedRef.current = true; setPredictedPos({ x, z }); }}
+              predictedPosRef={predictedPosRef}
+            />
 
             {(() => {
               const lp = localPlayerWithPrediction;
@@ -1184,20 +1252,12 @@ export default function GameClient({ user, sessionSigner }: { user: any; session
                       visible={isVisible}
                       rugging={p.id === localPlayerId && isRugging}
                       showName={roleRevealed}
-                      localPredictedRef={p.id === localPlayerId && hasMovedRef.current ? predictedPosRef : undefined}
+                      localPredictedRef={p.id === localPlayerId ? predictedPosRef : undefined}
                     />
                   </Suspense>
                 );
               });
             })()}
-
-            <LocalPlayerController
-              onMovePlayer={(x, z) => actions.movePlayer(x, z)}
-              localPlayer={localPlayer || null}
-              frozen={movementFrozen}
-              onPredictedMove={(x, z) => { hasMovedRef.current = true; setPredictedPos({ x, z }); }}
-              predictedPosRef={predictedPosRef}
-            />
           </Canvas>
 
           {/* Mobile Joystick Placeholder */}
@@ -1304,7 +1364,7 @@ export default function GameClient({ user, sessionSigner }: { user: any; session
                 onClick={() => {
                   const playerKeys = Object.keys(gameState.players);
                   const targetIdx = playerKeys.indexOf(rugTarget);
-                  if (targetIdx >= 0) actions.rugPull(targetIdx);
+                  if (targetIdx >= 0 && rugTarget) actions.rugPull(targetIdx, new PublicKey(rugTarget));
                   setIsRugging(true);
                   setTimeout(() => setIsRugging(false), 1000);
                   setRugCooldown(30);
