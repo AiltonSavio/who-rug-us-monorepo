@@ -83,20 +83,34 @@ export function usePlayerSecret(
       }
     };
 
-    subId = connection.onAccountChange(
-      secretPda,
-      (accountInfo) => tryDecode(accountInfo.data),
-      "processed"
-    );
+    // Try WebSocket subscription (works on regular ER, may fail on TEE)
+    try {
+      subId = connection.onAccountChange(
+        secretPda,
+        (accountInfo) => tryDecode(accountInfo.data),
+        "processed"
+      );
+    } catch {}
 
-    connection.getAccountInfo(secretPda).then((info) => {
-      if (info && !cancelled) tryDecode(info.data);
-    }).catch(() => {});
+    // Poll until data arrives (TEE may need time after delegation)
+    let pollInterval: ReturnType<typeof setInterval> | null = null;
+    const fetchData = () => {
+      connection.getAccountInfo(secretPda).then((info) => {
+        if (info && !cancelled) {
+          tryDecode(info.data);
+          // Stop polling once we have data
+          if (pollInterval) { clearInterval(pollInterval); pollInterval = null; }
+        }
+      }).catch(() => {});
+    };
+    fetchData();
+    pollInterval = setInterval(fetchData, 2000);
 
     return () => {
       cancelled = true;
+      if (pollInterval) clearInterval(pollInterval);
       if (subId !== null) {
-        connection.removeAccountChangeListener(subId);
+        try { connection.removeAccountChangeListener(subId); } catch {}
       }
     };
   }, [matchId, wallet, erConnection, teeConnection]);

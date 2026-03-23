@@ -193,7 +193,7 @@ export function useGameActions(matchId: number | null, sessionSigner: Keypair | 
   // --- Delegation ---
 
   const MIN_SESSION_BALANCE = 50_000_000;  // 0.05 SOL — threshold to trigger top-up
-  const SESSION_TOP_UP = 200_000_000;      // 0.2 SOL — amount to send when topping up
+  const SESSION_TOP_UP = 300_000_000;      // 0.3 SOL — covers secrets + permissions + delegation rent
 
   /** Ensure session key has enough SOL, top up from wallet if needed (1 wallet prompt) */
   const ensureSessionFunded = useCallback(async () => {
@@ -276,6 +276,9 @@ export function useGameActions(matchId: number | null, sessionSigner: Keypair | 
           permissionProgram: SOLANA_CONFIG.permissionProgram,
         }).instruction());
     }
+
+    // Mark this tab as the one that paid for setup
+    sessionStorage.setItem("who-rug-us-paid-match", String(targetMatchId));
   }, [sessionSigner, getProgram, getPlayerWallets, ensureSessionFunded, sendSessionBaseTx]);
 
   /** PER: Delegate match (regular ER) + secrets (TEE) after VRF fulfilled */
@@ -288,12 +291,13 @@ export function useGameActions(matchId: number | null, sessionSigner: Keypair | 
     const wallets = await getPlayerWallets();
     const payer = sessionSigner.publicKey;
 
-    // Delegate GameMatch to regular ER (public, anyone can read/write)
+    // Delegate all accounts to the same ER validator
+    // (TEE is used for authenticated READS via auth token, not for writes)
     console.log("Delegating match to ER...");
     await sendSessionBaseTx(await program.methods.delegateMatch(erValidator).accounts({ payer, gameMatch: matchPda }).instruction());
 
-    // Delegate PlayerSecrets to TEE (private, permission-gated reads)
-    const secretValidator = teeValidator || erValidator; // fallback to regular ER on localnet
+    // Delegate PlayerSecrets to same ER (instructions need both GameMatch + Secrets on same validator)
+    const secretValidator = erValidator;
     const delegateIxs: any[] = [];
     for (const w of wallets) {
       const [pda] = findPlayerSecretPda(targetMatchId, w);
@@ -454,11 +458,10 @@ export function useGameActions(matchId: number | null, sessionSigner: Keypair | 
     const [matchPda] = findGameMatchPda(matchId);
     let ix;
     if (isPer) {
-      const [secretPda] = findPlayerSecretPda(matchId, publicKey);
       const wallets = await getPlayerWallets();
       const secretPdas = wallets.map((w) => findPlayerSecretPda(matchId, w)[0]);
       ix = await getProgram().methods.castVote(target)
-        .accounts({ gameMatch: matchPda, sessionSigner: sessionSigner.publicKey, playerSecret: secretPda, playerSecret0: secretPdas[0], playerSecret1: secretPdas[1], playerSecret2: secretPdas[2], playerSecret3: secretPdas[3], playerSecret4: secretPdas[4] }).instruction();
+        .accounts({ gameMatch: matchPda, sessionSigner: sessionSigner.publicKey, playerSecret0: secretPdas[0], playerSecret1: secretPdas[1], playerSecret2: secretPdas[2], playerSecret3: secretPdas[3], playerSecret4: secretPdas[4] }).instruction();
     } else {
       ix = await getProgram().methods.castVote(target)
         .accounts({ gameMatch: matchPda, sessionSigner: sessionSigner.publicKey }).instruction();
@@ -481,10 +484,82 @@ export function useGameActions(matchId: number | null, sessionSigner: Keypair | 
     await sendSessionTx(erConnection, ix, sessionSigner);
   }, [sessionSigner, matchId, erConnection, getProgram, getPlayerWallets]);
 
+  /** Undelegate all accounts from ER, then close them to return rent */
+  const closeMatch = useCallback(async (targetMatchId: number) => {
+    if (!publicKey || !sessionSigner) return;
+    const program = getProgram();
+    const [matchPda] = findGameMatchPda(targetMatchId);
+
+    try {
+      // Step 1: Undelegate everything from ER (tx sent to ER, signed by session key)
+      const info = await baseConnection.getAccountInfo(matchPda);
+      const isDelegated = info?.owner.toBase58() === "DELeGGvXpWV2fqJUhqcF5ZSYMS4JTLjteaAMARRSaeSh";
+
+      if (isDelegated) {
+        console.log("Undelegating all accounts from ER...");
+        if (isPer) {
+          const wallets = await getPlayerWallets();
+          const secretPdas = wallets.map((w) => findPlayerSecretPda(targetMatchId, w)[0]);
+          const ix = await program.methods.undelegateAll()
+            .accounts({
+              gameMatch: matchPda,
+              playerSecret0: secretPdas[0], playerSecret1: secretPdas[1],
+              playerSecret2: secretPdas[2], playerSecret3: secretPdas[3], playerSecret4: secretPdas[4],
+              sessionSigner: sessionSigner.publicKey,
+            }).instruction();
+          await sendSessionTx(erConnection, ix, sessionSigner);
+        } else {
+          const ix = await program.methods.undelegateMatch()
+            .accounts({ gameMatch: matchPda, sessionSigner: sessionSigner.publicKey }).instruction();
+          await sendSessionTx(erConnection, ix, sessionSigner);
+        }
+
+        // Wait for accounts to return to base layer
+        console.log("Waiting for undelegation...");
+        for (let i = 0; i < 15; i++) {
+          await new Promise((r) => setTimeout(r, 2000));
+          const check = await baseConnection.getAccountInfo(matchPda);
+          if (check && check.owner.toBase58() !== "DELeGGvXpWV2fqJUhqcF5ZSYMS4JTLjteaAMARRSaeSh") {
+            console.log("Accounts undelegated!");
+            break;
+          }
+        }
+      }
+
+      // Step 2: Close all accounts in one tx
+      console.log("Closing accounts...");
+      const closeTx = new Transaction();
+
+      if (isPer) {
+        const wallets = await getPlayerWallets();
+        if (wallets.length > 0) {
+          const secretPdas = wallets.map((w) => findPlayerSecretPda(targetMatchId, w)[0]);
+          closeTx.add(await program.methods.closePlayerSecrets()
+            .accounts({
+              host: publicKey,
+              playerSecret0: secretPdas[0], playerSecret1: secretPdas[1],
+              playerSecret2: secretPdas[2], playerSecret3: secretPdas[3], playerSecret4: secretPdas[4],
+            }).instruction());
+        }
+      }
+
+      closeTx.add(await program.methods.closeMatch()
+        .accounts({ host: publicKey, gameMatch: matchPda }).instruction());
+
+      const sig = await sendTransaction(closeTx, baseConnection, { skipPreflight: true });
+      await baseConnection.confirmTransaction(sig, "confirmed");
+      console.log("All accounts closed, rent returned.");
+      sessionStorage.removeItem("who-rug-us-paid-match");
+    } catch (e) {
+      console.error("Close accounts failed:", e);
+    }
+  }, [publicKey, sessionSigner, sendTransaction, baseConnection, erConnection, getProgram, getPlayerWallets]);
+
   return {
     fetchProfile, buildCreateProfileIx, buildUpdateProfileIx, fetchQueue, fetchMatch,
     initializeQueue, joinQueue, delegateMatch, initPrivateAccounts, delegateAndStartGame,
     requestStartVrfBaseLayer, waitForGameReady, requestStartVrf,
     movePlayer, startTask, completeTask, rugPull, reportBody, callEmergency, castVote, endVoting,
+    closeMatch,
   };
 }

@@ -658,6 +658,45 @@ export default function GameClient({ user, sessionSigner }: { user: any; session
     });
   }, [gameState?.phase]);
 
+  // --- Pending close: this tab paid for a match that needs closing ---
+  const pendingCloseMatch = typeof window !== "undefined" ? sessionStorage.getItem("who-rug-us-paid-match") : null;
+  if (!gameState && pendingCloseMatch) {
+    const pendingMatchId = Number(pendingCloseMatch);
+    return (
+      <div className="min-h-screen bg-[#0A0E1A] text-white flex flex-col items-center justify-center p-8">
+        <h1 className="text-6xl font-black mb-12 text-transparent bg-clip-text bg-gradient-to-r from-[#14F195] to-[#00D4FF] glitch-text" data-text="WHO RUG US?">
+          WHO RUG US?
+        </h1>
+        <div className="bg-[#112233] p-8 rounded-xl border border-[#FF9900] shadow-[0_0_20px_rgba(255,153,0,0.3)] w-full max-w-md text-center">
+          <h2 className="text-2xl font-bold mb-4 text-[#FF9900]">CLOSE PREVIOUS MATCH</h2>
+          <p className="text-gray-400 font-mono text-sm mb-6">
+            You paid for match #{pendingMatchId}. Close the accounts to get your rent back.
+          </p>
+          <motion.button
+            whileHover={{ scale: 1.05 }}
+            whileTap={{ scale: 0.95 }}
+            onClick={async () => {
+              try { await actions.closeMatch(pendingMatchId); } catch (e) { console.error("Close failed:", e); }
+              setMatchId(null); // go to matchmaking
+            }}
+            className="w-full py-4 bg-[#FF9900] text-black font-bold rounded-lg text-lg uppercase tracking-wider mb-4"
+          >
+            CLOSE & RETURN RENT
+          </motion.button>
+          <button
+            onClick={() => {
+              sessionStorage.removeItem("who-rug-us-paid-match");
+              setMatchId(null);
+            }}
+            className="text-gray-500 text-sm hover:text-white transition-colors"
+          >
+            Skip (forfeit rent)
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   // --- Pre-join: show lobby with JOIN MATCH button ---
   if (!gameState) {
     const previewCount = queuePreview?.playerCount ?? 0;
@@ -1040,13 +1079,20 @@ export default function GameClient({ user, sessionSigner }: { user: any; session
             boxShadow: "0 0 20px rgba(0, 212, 255, 0.8)",
           }}
           whileTap={{ scale: 0.95 }}
-          onClick={() => {
+          onClick={async () => {
+            const paidMatch = sessionStorage.getItem("who-rug-us-paid-match");
+            const iPaid = paidMatch === String(matchId);
+
+            if (iPaid && matchId !== null) {
+              // This tab paid for setup — close accounts to return rent
+              try { await actions.closeMatch(matchId); } catch (e) { console.error("Close failed:", e); }
+            }
             setMatchId(null);
           }}
           className="px-8 py-4 bg-[#00D4FF] text-black font-bold rounded-lg text-xl uppercase tracking-wider z-10 border-2 border-transparent hover:border-white glitch-button glitch-button-blue"
           data-text="PLAY AGAIN"
         >
-          PLAY AGAIN
+          {sessionStorage.getItem("who-rug-us-paid-match") === String(matchId) ? "CLOSE & PLAY AGAIN" : "PLAY AGAIN"}
         </motion.button>
       </div>
     );

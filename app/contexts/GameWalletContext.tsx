@@ -5,6 +5,7 @@ import {
   useContext,
   useState,
   useCallback,
+  useEffect,
   useMemo,
   type ReactNode,
 } from "react";
@@ -66,7 +67,7 @@ export function GameWalletProvider({ children }: { children: ReactNode }) {
       const pubkey = kp.publicKey.toBase58();
       window.prompt(
         "Fund this burner wallet with devnet SOL, then click OK:\n\n" +
-        "solana transfer " + pubkey + " 0.5 --allow-unfunded-recipient\n\n" +
+        "solana transfer " + pubkey + " 1 --allow-unfunded-recipient\n\n" +
         "Pubkey (copied to clipboard):",
         pubkey
       );
@@ -90,6 +91,21 @@ export function GameWalletProvider({ children }: { children: ReactNode }) {
     setBurnerKp(null);
     setBurnerConnected(false);
   }, []);
+
+  // Log burner wallet info on connect
+  useEffect(() => {
+    if (burnerConnected && burnerKp) {
+      const pk = burnerKp.publicKey.toBase58();
+      const conn = new Connection(SOLANA_CONFIG.rpcUrl);
+      conn.getBalance(burnerKp.publicKey).then((bal) => {
+        console.log(`🔑 Burner wallet: ${pk}`);
+        console.log(`💰 Balance: ${(bal / 1e9).toFixed(4)} SOL`);
+      }).catch(() => {
+        console.log(`🔑 Burner wallet: ${pk}`);
+        console.log(`💰 Balance: unknown`);
+      });
+    }
+  }, [burnerConnected, burnerKp]);
 
   const value = useMemo<GameWalletContextValue>(() => {
     if (burnerConnected && burnerKp) {

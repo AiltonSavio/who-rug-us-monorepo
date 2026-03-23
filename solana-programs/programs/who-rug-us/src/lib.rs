@@ -285,7 +285,30 @@ pub mod who_rug_us {
         commit_and_undelegate_accounts(&ctx.accounts.session_signer, vec![&ctx.accounts.game_match.to_account_info()], &ctx.accounts.magic_context, &ctx.accounts.magic_program)?; Ok(())
     }
 
+    /// Undelegate all accounts (GameMatch + PlayerSecrets) — call when game ends on ER
+    #[cfg(feature = "per-enabled")]
+    pub fn undelegate_all(ctx: Context<UndelegateAllCtx>) -> Result<()> {
+        let mut accounts_to_undelegate = vec![ctx.accounts.game_match.to_account_info()];
+        accounts_to_undelegate.push(ctx.accounts.player_secret_0.to_account_info());
+        accounts_to_undelegate.push(ctx.accounts.player_secret_1.to_account_info());
+        accounts_to_undelegate.push(ctx.accounts.player_secret_2.to_account_info());
+        accounts_to_undelegate.push(ctx.accounts.player_secret_3.to_account_info());
+        accounts_to_undelegate.push(ctx.accounts.player_secret_4.to_account_info());
+        commit_and_undelegate_accounts(
+            &ctx.accounts.session_signer,
+            accounts_to_undelegate.iter().collect(),
+            &ctx.accounts.magic_context,
+            &ctx.accounts.magic_program,
+        )?;
+        Ok(())
+    }
+
     pub fn close_match(_ctx: Context<CloseMatch>) -> Result<()> { Ok(()) }
+
+    /// Close all PlayerSecret accounts for a match, returning rent to the host.
+    /// Call after undelegate + game ended.
+    #[cfg(feature = "per-enabled")]
+    pub fn close_player_secrets(_ctx: Context<ClosePlayerSecrets>) -> Result<()> { Ok(()) }
 
     // === LEGACY INSTRUCTIONS ===
 
@@ -570,7 +593,32 @@ pub mod who_rug_us {
         let dx = (gm.players[idx].x as i32 - gm.players[ti].x as i32).abs();
         let dz = (gm.players[idx].z as i32 - gm.players[ti].z as i32).abs();
         require!(dx*dx + dz*dz < RUG_RANGE_FP * RUG_RANGE_FP, WhoRugUsError::OutOfRange);
-        gm.players[ti].is_alive = false; gm.last_rug_slot = clock.slot; Ok(())
+        gm.players[ti].is_alive = false; gm.last_rug_slot = clock.slot;
+        // Check win conditions (scammer wins if they equal or outnumber frens)
+        let secrets_ref: Vec<&Account<PlayerSecret>> = vec![
+            &ctx.accounts.attacker_secret, &ctx.accounts.target_secret,
+        ];
+        // Simple inline check: count alive frens vs scammers using the two secrets we have
+        let mut alive_frens: u8 = 0;
+        let mut alive_scammers: u8 = 0;
+        for p in &gm.players {
+            if p.is_alive {
+                // Determine role from the secrets we have access to
+                if p.wallet == ctx.accounts.attacker_secret.wallet {
+                    if ctx.accounts.attacker_secret.role == PlayerRole::Scammer { alive_scammers += 1; } else { alive_frens += 1; }
+                } else if p.wallet == ctx.accounts.target_secret.wallet {
+                    if ctx.accounts.target_secret.role == PlayerRole::Scammer { alive_scammers += 1; } else { alive_frens += 1; }
+                } else {
+                    // For other players, assume fren (scammer already accounted for — there's only 1)
+                    alive_frens += 1;
+                }
+            }
+        }
+        if alive_scammers >= alive_frens {
+            gm.phase = GamePhase::Ended;
+            gm.winner = Winner::Scammer;
+        }
+        Ok(())
     }
 
     #[cfg(feature = "per-enabled")]
@@ -615,11 +663,16 @@ pub mod who_rug_us {
             require!(gm.players[ti].is_alive, WhoRugUsError::InvalidVoteTarget);
             require!(ti != idx, WhoRugUsError::InvalidVoteTarget);
         } else if target != 5 { return err!(WhoRugUsError::InvalidVoteTarget); }
-        let ps = &mut ctx.accounts.player_secret;
-        require!(ps.wallet == gm.players[idx].wallet, WhoRugUsError::SecretWalletMismatch);
-        ps.voted_for = target; gm.players[idx].has_voted = true;
+
+        // Write vote directly to the indexed secret (not the separate player_secret)
+        // to avoid Anchor double-serialization overwrite on auto-resolve
+        let mut secrets = [&mut ctx.accounts.player_secret_0, &mut ctx.accounts.player_secret_1, &mut ctx.accounts.player_secret_2, &mut ctx.accounts.player_secret_3, &mut ctx.accounts.player_secret_4];
+        require!(idx < secrets.len(), WhoRugUsError::InvalidPlayerIndex);
+        require!(secrets[idx].wallet == gm.players[idx].wallet, WhoRugUsError::SecretWalletMismatch);
+        secrets[idx].voted_for = target;
+        gm.players[idx].has_voted = true;
+
         if gm.players.iter().filter(|p| p.is_alive).all(|p| p.has_voted) {
-            let mut secrets = [&mut ctx.accounts.player_secret_0, &mut ctx.accounts.player_secret_1, &mut ctx.accounts.player_secret_2, &mut ctx.accounts.player_secret_3, &mut ctx.accounts.player_secret_4];
             per::resolve_voting(gm, &mut secrets);
         }
         Ok(())
@@ -696,10 +749,40 @@ pub struct UndelegateMatchCtx<'info> {
     #[account(mut)] pub session_signer: Signer<'info>,
 }
 
+#[cfg(feature = "per-enabled")]
+#[commit]
+#[derive(Accounts)]
+pub struct UndelegateAllCtx<'info> {
+    #[account(mut)] /// CHECK: GameMatch
+    pub game_match: AccountInfo<'info>,
+    #[account(mut)] /// CHECK: PlayerSecret 0
+    pub player_secret_0: AccountInfo<'info>,
+    #[account(mut)] /// CHECK: PlayerSecret 1
+    pub player_secret_1: AccountInfo<'info>,
+    #[account(mut)] /// CHECK: PlayerSecret 2
+    pub player_secret_2: AccountInfo<'info>,
+    #[account(mut)] /// CHECK: PlayerSecret 3
+    pub player_secret_3: AccountInfo<'info>,
+    #[account(mut)] /// CHECK: PlayerSecret 4
+    pub player_secret_4: AccountInfo<'info>,
+    #[account(mut)] pub session_signer: Signer<'info>,
+}
+
 #[derive(Accounts)]
 pub struct CloseMatch<'info> {
     #[account(mut)] pub host: Signer<'info>,
-    #[account(mut, close = host, has_one = host)] pub game_match: Account<'info, GameMatch>,
+    #[account(mut, close = host)] pub game_match: Account<'info, GameMatch>,
+}
+
+#[cfg(feature = "per-enabled")]
+#[derive(Accounts)]
+pub struct ClosePlayerSecrets<'info> {
+    #[account(mut)] pub host: Signer<'info>,
+    #[account(mut, close = host)] pub player_secret_0: Account<'info, PlayerSecret>,
+    #[account(mut, close = host)] pub player_secret_1: Account<'info, PlayerSecret>,
+    #[account(mut, close = host)] pub player_secret_2: Account<'info, PlayerSecret>,
+    #[account(mut, close = host)] pub player_secret_3: Account<'info, PlayerSecret>,
+    #[account(mut, close = host)] pub player_secret_4: Account<'info, PlayerSecret>,
 }
 
 // Both legacy and PER use this for move_player, report_body, call_emergency
@@ -841,7 +924,6 @@ pub struct RugPullAction<'info> {
 pub struct CastVoteAction<'info> {
     #[account(mut)] pub game_match: Account<'info, GameMatch>,
     pub session_signer: Signer<'info>,
-    #[account(mut)] pub player_secret: Account<'info, PlayerSecret>,
     #[account(mut)] pub player_secret_0: Account<'info, PlayerSecret>,
     #[account(mut)] pub player_secret_1: Account<'info, PlayerSecret>,
     #[account(mut)] pub player_secret_2: Account<'info, PlayerSecret>,
