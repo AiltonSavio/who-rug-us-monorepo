@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useRef } from "react";
-import { Keypair, Transaction, PublicKey, Connection } from "@solana/web3.js";
+import { Keypair, Transaction, PublicKey, Connection, SystemProgram } from "@solana/web3.js";
 import { BN, Program, AnchorProvider, type Idl } from "@coral-xyz/anchor";
 import { useGameWallet } from "@/contexts/GameWalletContext";
 import { useSolanaConnection } from "@/contexts/SolanaConnectionContext";
@@ -15,9 +15,33 @@ import { pushTxEntry } from "./useTxFeed";
 
 const isPer = !SOLANA_CONFIG.isLocal;
 
-// Track ping from last send
+// Track ping: rolling average of last 5 txs
 let lastPingMs: number | null = null;
+const pingHistory: number[] = [];
+const PING_HISTORY_SIZE = 5;
+const PING_THRESHOLD = 300; // ms — above this, start scaling speed down
+
 export function getLastPing() { return lastPingMs; }
+
+export function getAvgPing(): number | null {
+  if (pingHistory.length === 0) return null;
+  return pingHistory.reduce((a, b) => a + b, 0) / pingHistory.length;
+}
+
+/** Returns a speed multiplier: 1.0 at ≤300ms, scales down linearly to 0.3 at 1000ms+ */
+export function getSpeedScale(): number {
+  const avg = getAvgPing();
+  if (avg === null || avg <= PING_THRESHOLD) return 1.0;
+  // Linear scale: 300ms→1.0, 1000ms→0.3
+  const scale = 1.0 - 0.7 * Math.min((avg - PING_THRESHOLD) / 700, 1.0);
+  return Math.max(scale, 0.3);
+}
+
+function recordPing(ms: number) {
+  lastPingMs = ms;
+  pingHistory.push(ms);
+  if (pingHistory.length > PING_HISTORY_SIZE) pingHistory.shift();
+}
 
 // Tx context: set by caller before sendSessionTx
 let txPlayerColor = "#FFFFFF";
@@ -33,9 +57,13 @@ async function sendSessionTx(connection: Connection, ix: any, sessionSigner: Key
     const { blockhash } = await connection.getLatestBlockhash();
     const tx = new Transaction().add(ix);
     tx.recentBlockhash = blockhash; tx.feePayer = sessionSigner.publicKey; tx.sign(sessionSigner);
+    const sim = await connection.simulateTransaction(tx);
+    if (sim.value.err) {
+      console.error("[ER sim fail]", JSON.stringify(sim.value.err), sim.value.logs?.slice(-3));
+    }
     const sig = await connection.sendRawTransaction(tx.serialize(), { skipPreflight: true });
     const pingMs = Math.round(performance.now() - start);
-    lastPingMs = pingMs;
+    recordPing(pingMs);
     pushTxEntry({
       sig: sig,
       playerColor: txPlayerColor,
@@ -162,48 +190,89 @@ export function useGameActions(matchId: number | null, sessionSigner: Keypair | 
 
   // --- Delegation ---
 
+  const MIN_SESSION_BALANCE = 50_000_000;  // 0.05 SOL — threshold to trigger top-up
+  const SESSION_TOP_UP = 200_000_000;      // 0.2 SOL — amount to send when topping up
+
+  /** Ensure session key has enough SOL, top up from wallet if needed (1 wallet prompt) */
+  const ensureSessionFunded = useCallback(async () => {
+    if (!publicKey || !sessionSigner) return;
+    const balance = await baseConnection.getBalance(sessionSigner.publicKey);
+    if (balance >= MIN_SESSION_BALANCE) return;
+
+    console.log(`Session key low (${(balance / 1e9).toFixed(4)} SOL), topping up to 0.2 SOL...`);
+    const topUp = SystemProgram.transfer({
+      fromPubkey: publicKey,
+      toPubkey: sessionSigner.publicKey,
+      lamports: SESSION_TOP_UP - balance,
+    });
+    const sig = await sendTransaction(new Transaction().add(topUp), baseConnection, { skipPreflight: true });
+    await baseConnection.confirmTransaction(sig, "confirmed");
+  }, [publicKey, sessionSigner, sendTransaction, baseConnection]);
+
   const delegateMatch = useCallback(async (targetMatchId: number) => {
     if (!sessionSigner) return;
+    await ensureSessionFunded();
     const [matchPda] = findGameMatchPda(targetMatchId);
     const validator = SOLANA_CONFIG.magic.localValidator;
     const ix = await getProgram().methods.delegateMatch(validator).accounts({ payer: sessionSigner.publicKey, gameMatch: matchPda }).instruction();
-    const { blockhash } = await baseConnection.getLatestBlockhash();
+    const { blockhash, lastValidBlockHeight } = await baseConnection.getLatestBlockhash();
     const tx = new Transaction().add(ix);
     tx.recentBlockhash = blockhash; tx.feePayer = sessionSigner.publicKey; tx.sign(sessionSigner);
     const sig = await baseConnection.sendRawTransaction(tx.serialize(), { skipPreflight: true });
-    await baseConnection.confirmTransaction(sig, "confirmed");
-  }, [sessionSigner, baseConnection, getProgram]);
+    await baseConnection.confirmTransaction({ signature: sig, blockhash, lastValidBlockHeight }, "confirmed");
+  }, [sessionSigner, baseConnection, getProgram, ensureSessionFunded]);
 
-  const setupPrivateAccounts = useCallback(async (targetMatchId: number) => {
+  const sendSessionBaseTx = useCallback(async (...ixs: any[]) => {
+    if (!sessionSigner) throw new Error("No session signer");
+    const payer = sessionSigner.publicKey;
+    const MAX_RETRIES = 3;
+    for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
+      try {
+        const { blockhash, lastValidBlockHeight } = await baseConnection.getLatestBlockhash();
+        const tx = new Transaction();
+        ixs.forEach(ix => tx.add(ix));
+        tx.recentBlockhash = blockhash; tx.feePayer = payer; tx.sign(sessionSigner);
+        const sig = await baseConnection.sendRawTransaction(tx.serialize(), { skipPreflight: true });
+        await baseConnection.confirmTransaction({ signature: sig, blockhash, lastValidBlockHeight }, "confirmed");
+        return;
+      } catch (e: any) {
+        if (attempt < MAX_RETRIES - 1 && (e?.message?.includes("expired") || e?.message?.includes("Blockhei"))) {
+          console.log(`Base tx expired, retrying (${attempt + 2}/${MAX_RETRIES})...`);
+          continue;
+        }
+        throw e;
+      }
+    }
+  }, [sessionSigner, baseConnection]);
+
+  /** PER: Create PlayerSecret accounts on base layer */
+  const initPrivateAccounts = useCallback(async (targetMatchId: number) => {
+    if (!sessionSigner || !isPer) return;
+    await ensureSessionFunded();
+    const program = getProgram();
+    const [matchPda] = findGameMatchPda(targetMatchId);
+    const wallets = await getPlayerWallets();
+    if (wallets.length < 5) throw new Error("Game not full");
+    const secretPdas = wallets.map((w) => findPlayerSecretPda(targetMatchId, w)[0]);
+    const payer = sessionSigner.publicKey;
+
+    console.log("Initializing player secrets...");
+    await sendSessionBaseTx(await program.methods.initPlayerSecrets()
+      .accounts({ payer, gameMatch: matchPda, playerSecret0: secretPdas[0], playerSecret1: secretPdas[1], playerSecret2: secretPdas[2], playerSecret3: secretPdas[3], playerSecret4: secretPdas[4] }).instruction());
+  }, [sessionSigner, getProgram, getPlayerWallets, ensureSessionFunded, sendSessionBaseTx]);
+
+  /** PER: Delegate match + secrets to ER after VRF fulfilled */
+  const delegateAndStartGame = useCallback(async (targetMatchId: number) => {
     if (!sessionSigner || !isPer) return;
     const program = getProgram();
     const [matchPda] = findGameMatchPda(targetMatchId);
     const validator = SOLANA_CONFIG.magic.localValidator;
     const wallets = await getPlayerWallets();
-    if (wallets.length < 5) throw new Error("Game not full");
-
-    const secretPdas = wallets.map((w) => findPlayerSecretPda(targetMatchId, w)[0]);
     const payer = sessionSigner.publicKey;
 
-    const sendSessionBaseTx = async (...ixs: any[]) => {
-      const { blockhash } = await baseConnection.getLatestBlockhash();
-      const tx = new Transaction();
-      ixs.forEach(ix => tx.add(ix));
-      tx.recentBlockhash = blockhash; tx.feePayer = payer; tx.sign(sessionSigner);
-      const sig = await baseConnection.sendRawTransaction(tx.serialize(), { skipPreflight: true });
-      await baseConnection.confirmTransaction(sig, "confirmed");
-    };
-
-    // TX 1: Init secrets
-    console.log("Initializing player secrets...");
-    await sendSessionBaseTx(await program.methods.initPlayerSecrets()
-      .accounts({ payer, gameMatch: matchPda, playerSecret0: secretPdas[0], playerSecret1: secretPdas[1], playerSecret2: secretPdas[2], playerSecret3: secretPdas[3], playerSecret4: secretPdas[4] }).instruction());
-
-    // TX 2: Delegate match
     console.log("Delegating match...");
     await sendSessionBaseTx(await program.methods.delegateMatch(validator).accounts({ payer, gameMatch: matchPda }).instruction());
 
-    // TX 3+: Delegate secrets (batch 4 per tx)
     const delegateIxs: any[] = [];
     for (const w of wallets) {
       const [pda] = findPlayerSecretPda(targetMatchId, w);
@@ -214,12 +283,16 @@ export function useGameActions(matchId: number | null, sessionSigner: Keypair | 
       console.log(`Delegating secrets batch ${Math.floor(i/4) + 1}...`);
       await sendSessionBaseTx(...delegateIxs.slice(i, i + 4));
     }
-  }, [sessionSigner, baseConnection, getProgram, getPlayerWallets]);
+
+    await new Promise((r) => setTimeout(r, 3000));
+    console.log("All accounts delegated to ER!");
+  }, [sessionSigner, getProgram, getPlayerWallets, sendSessionBaseTx]);
 
   // --- VRF ---
 
   const requestStartVrfBaseLayer = useCallback(async (targetMatchId: number) => {
     if (!sessionSigner) return;
+    await ensureSessionFunded();
     const program = getProgram();
     const [matchPda] = findGameMatchPda(targetMatchId);
     const payer = sessionSigner.publicKey;
@@ -230,12 +303,12 @@ export function useGameActions(matchId: number | null, sessionSigner: Keypair | 
       Object.assign(accounts, { playerSecret0: secretPdas[0], playerSecret1: secretPdas[1], playerSecret2: secretPdas[2], playerSecret3: secretPdas[3], playerSecret4: secretPdas[4] });
     }
     const ix = await program.methods.requestStartVrf().accounts(accounts).instruction();
-    const { blockhash } = await baseConnection.getLatestBlockhash();
+    const { blockhash, lastValidBlockHeight } = await baseConnection.getLatestBlockhash();
     const tx = new Transaction().add(ix);
     tx.recentBlockhash = blockhash; tx.feePayer = payer; tx.sign(sessionSigner);
     const sig = await baseConnection.sendRawTransaction(tx.serialize(), { skipPreflight: true });
-    await baseConnection.confirmTransaction(sig, "confirmed");
-  }, [sessionSigner, baseConnection, getProgram, getPlayerWallets]);
+    await baseConnection.confirmTransaction({ signature: sig, blockhash, lastValidBlockHeight }, "confirmed");
+  }, [sessionSigner, baseConnection, getProgram, getPlayerWallets, ensureSessionFunded]);
 
   const waitForGameReady = useCallback(async (targetMatchId: number, timeoutMs: number = 30000) => {
     const [matchPda] = findGameMatchPda(targetMatchId);
@@ -378,7 +451,7 @@ export function useGameActions(matchId: number | null, sessionSigner: Keypair | 
 
   return {
     fetchProfile, buildCreateProfileIx, buildUpdateProfileIx, fetchQueue, fetchMatch,
-    initializeQueue, joinQueue, delegateMatch, setupPrivateAccounts,
+    initializeQueue, joinQueue, delegateMatch, initPrivateAccounts, delegateAndStartGame,
     requestStartVrfBaseLayer, waitForGameReady, requestStartVrf,
     movePlayer, startTask, completeTask, rugPull, reportBody, callEmergency, castVote, endVoting,
   };

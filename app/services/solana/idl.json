@@ -51,6 +51,30 @@
         {
           "name": "session_signer",
           "signer": true
+        },
+        {
+          "name": "player_secret",
+          "writable": true
+        },
+        {
+          "name": "player_secret_0",
+          "writable": true
+        },
+        {
+          "name": "player_secret_1",
+          "writable": true
+        },
+        {
+          "name": "player_secret_2",
+          "writable": true
+        },
+        {
+          "name": "player_secret_3",
+          "writable": true
+        },
+        {
+          "name": "player_secret_4",
+          "writable": true
         }
       ],
       "args": [
@@ -108,6 +132,10 @@
         {
           "name": "session_signer",
           "signer": true
+        },
+        {
+          "name": "player_secret",
+          "writable": true
         }
       ],
       "args": [
@@ -137,6 +165,26 @@
         },
         {
           "name": "game_match",
+          "writable": true
+        },
+        {
+          "name": "player_secret_0",
+          "writable": true
+        },
+        {
+          "name": "player_secret_1",
+          "writable": true
+        },
+        {
+          "name": "player_secret_2",
+          "writable": true
+        },
+        {
+          "name": "player_secret_3",
+          "writable": true
+        },
+        {
+          "name": "player_secret_4",
           "writable": true
         }
       ],
@@ -470,6 +518,189 @@
       ]
     },
     {
+      "name": "delegate_player_secret",
+      "discriminator": [
+        188,
+        58,
+        149,
+        31,
+        186,
+        250,
+        213,
+        241
+      ],
+      "accounts": [
+        {
+          "name": "payer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "buffer_player_secret",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  98,
+                  117,
+                  102,
+                  102,
+                  101,
+                  114
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "player_secret"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                157,
+                182,
+                175,
+                218,
+                131,
+                69,
+                156,
+                242,
+                184,
+                215,
+                57,
+                240,
+                251,
+                136,
+                72,
+                179,
+                225,
+                94,
+                157,
+                97,
+                223,
+                6,
+                36,
+                34,
+                114,
+                136,
+                96,
+                114,
+                172,
+                56,
+                89,
+                147
+              ]
+            }
+          }
+        },
+        {
+          "name": "delegation_record_player_secret",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  100,
+                  101,
+                  108,
+                  101,
+                  103,
+                  97,
+                  116,
+                  105,
+                  111,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "player_secret"
+              }
+            ],
+            "program": {
+              "kind": "account",
+              "path": "delegation_program"
+            }
+          }
+        },
+        {
+          "name": "delegation_metadata_player_secret",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  100,
+                  101,
+                  108,
+                  101,
+                  103,
+                  97,
+                  116,
+                  105,
+                  111,
+                  110,
+                  45,
+                  109,
+                  101,
+                  116,
+                  97,
+                  100,
+                  97,
+                  116,
+                  97
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "player_secret"
+              }
+            ],
+            "program": {
+              "kind": "account",
+              "path": "delegation_program"
+            }
+          }
+        },
+        {
+          "name": "player_secret",
+          "writable": true
+        },
+        {
+          "name": "owner_program",
+          "address": "BceaWhVYrWhRZVzaoKubsurGbLuwkVaqfmJieLgzZvkr"
+        },
+        {
+          "name": "delegation_program",
+          "address": "DELeGGvXpWV2fqJUhqcF5ZSYMS4JTLjteaAMARRSaeSh"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "match_id",
+          "type": "u64"
+        },
+        {
+          "name": "player_wallet",
+          "type": "pubkey"
+        },
+        {
+          "name": "validator",
+          "type": {
+            "option": "pubkey"
+          }
+        }
+      ]
+    },
+    {
       "name": "end_voting",
       "discriminator": [
         161,
@@ -485,6 +716,234 @@
         {
           "name": "game_match",
           "writable": true
+        },
+        {
+          "name": "player_secret_0",
+          "writable": true
+        },
+        {
+          "name": "player_secret_1",
+          "writable": true
+        },
+        {
+          "name": "player_secret_2",
+          "writable": true
+        },
+        {
+          "name": "player_secret_3",
+          "writable": true
+        },
+        {
+          "name": "player_secret_4",
+          "writable": true
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "init_player_secrets",
+      "discriminator": [
+        36,
+        25,
+        56,
+        145,
+        180,
+        192,
+        231,
+        236
+      ],
+      "accounts": [
+        {
+          "name": "payer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "game_match"
+        },
+        {
+          "name": "player_secret_0",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  108,
+                  97,
+                  121,
+                  101,
+                  114,
+                  95,
+                  115,
+                  101,
+                  99,
+                  114,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "game_match.match_id",
+                "account": "GameMatch"
+              },
+              {
+                "kind": "account",
+                "path": "game_match.players [0].wallet",
+                "account": "GameMatch"
+              }
+            ]
+          }
+        },
+        {
+          "name": "player_secret_1",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  108,
+                  97,
+                  121,
+                  101,
+                  114,
+                  95,
+                  115,
+                  101,
+                  99,
+                  114,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "game_match.match_id",
+                "account": "GameMatch"
+              },
+              {
+                "kind": "account",
+                "path": "game_match.players [1].wallet",
+                "account": "GameMatch"
+              }
+            ]
+          }
+        },
+        {
+          "name": "player_secret_2",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  108,
+                  97,
+                  121,
+                  101,
+                  114,
+                  95,
+                  115,
+                  101,
+                  99,
+                  114,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "game_match.match_id",
+                "account": "GameMatch"
+              },
+              {
+                "kind": "account",
+                "path": "game_match.players [2].wallet",
+                "account": "GameMatch"
+              }
+            ]
+          }
+        },
+        {
+          "name": "player_secret_3",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  108,
+                  97,
+                  121,
+                  101,
+                  114,
+                  95,
+                  115,
+                  101,
+                  99,
+                  114,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "game_match.match_id",
+                "account": "GameMatch"
+              },
+              {
+                "kind": "account",
+                "path": "game_match.players [3].wallet",
+                "account": "GameMatch"
+              }
+            ]
+          }
+        },
+        {
+          "name": "player_secret_4",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  108,
+                  97,
+                  121,
+                  101,
+                  114,
+                  95,
+                  115,
+                  101,
+                  99,
+                  114,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "game_match.match_id",
+                "account": "GameMatch"
+              },
+              {
+                "kind": "account",
+                "path": "game_match.players [4].wallet",
+                "account": "GameMatch"
+              }
+            ]
+          }
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
         }
       ],
       "args": []
@@ -719,6 +1178,26 @@
           "writable": true
         },
         {
+          "name": "player_secret_0",
+          "writable": true
+        },
+        {
+          "name": "player_secret_1",
+          "writable": true
+        },
+        {
+          "name": "player_secret_2",
+          "writable": true
+        },
+        {
+          "name": "player_secret_3",
+          "writable": true
+        },
+        {
+          "name": "player_secret_4",
+          "writable": true
+        },
+        {
           "name": "program_identity",
           "pda": {
             "seeds": [
@@ -773,6 +1252,12 @@
         {
           "name": "session_signer",
           "signer": true
+        },
+        {
+          "name": "attacker_secret"
+        },
+        {
+          "name": "target_secret"
         }
       ],
       "args": [
@@ -802,6 +1287,10 @@
         {
           "name": "session_signer",
           "signer": true
+        },
+        {
+          "name": "player_secret",
+          "writable": true
         }
       ],
       "args": [
@@ -949,6 +1438,19 @@
         130,
         181,
         80
+      ]
+    },
+    {
+      "name": "PlayerSecret",
+      "discriminator": [
+        201,
+        25,
+        240,
+        214,
+        91,
+        105,
+        235,
+        111
       ]
     }
   ],
@@ -1194,7 +1696,7 @@
             "type": {
               "vec": {
                 "defined": {
-                  "name": "PlayerData"
+                  "name": "PublicPlayerData"
                 }
               }
             }
@@ -1243,79 +1745,6 @@
       }
     },
     {
-      "name": "PlayerData",
-      "docs": [
-        "Legacy: all player data in GameMatch (used without per-enabled)"
-      ],
-      "type": {
-        "kind": "struct",
-        "fields": [
-          {
-            "name": "wallet",
-            "type": "pubkey"
-          },
-          {
-            "name": "session_signer",
-            "type": "pubkey"
-          },
-          {
-            "name": "color_index",
-            "type": "u8"
-          },
-          {
-            "name": "name",
-            "type": "string"
-          },
-          {
-            "name": "role",
-            "type": {
-              "defined": {
-                "name": "PlayerRole"
-              }
-            }
-          },
-          {
-            "name": "is_alive",
-            "type": "bool"
-          },
-          {
-            "name": "x",
-            "type": "i16"
-          },
-          {
-            "name": "z",
-            "type": "i16"
-          },
-          {
-            "name": "facing",
-            "type": "i16"
-          },
-          {
-            "name": "has_voted",
-            "type": "bool"
-          },
-          {
-            "name": "has_called_emergency",
-            "type": "bool"
-          },
-          {
-            "name": "voted_for",
-            "type": "i8"
-          },
-          {
-            "name": "tasks",
-            "type": {
-              "vec": {
-                "defined": {
-                  "name": "TaskData"
-                }
-              }
-            }
-          }
-        ]
-      }
-    },
-    {
       "name": "PlayerProfile",
       "type": {
         "kind": "struct",
@@ -1352,6 +1781,102 @@
           },
           {
             "name": "Scammer"
+          }
+        ]
+      }
+    },
+    {
+      "name": "PlayerSecret",
+      "docs": [
+        "PER-only: private per-player state"
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "match_id",
+            "type": "u64"
+          },
+          {
+            "name": "wallet",
+            "type": "pubkey"
+          },
+          {
+            "name": "role",
+            "type": {
+              "defined": {
+                "name": "PlayerRole"
+              }
+            }
+          },
+          {
+            "name": "voted_for",
+            "type": "i8"
+          },
+          {
+            "name": "tasks",
+            "type": {
+              "vec": {
+                "defined": {
+                  "name": "TaskData"
+                }
+              }
+            }
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "PublicPlayerData",
+      "docs": [
+        "PER: public player data in GameMatch — positions public, private fields in PlayerSecret"
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "wallet",
+            "type": "pubkey"
+          },
+          {
+            "name": "session_signer",
+            "type": "pubkey"
+          },
+          {
+            "name": "color_index",
+            "type": "u8"
+          },
+          {
+            "name": "name",
+            "type": "string"
+          },
+          {
+            "name": "is_alive",
+            "type": "bool"
+          },
+          {
+            "name": "x",
+            "type": "i16"
+          },
+          {
+            "name": "z",
+            "type": "i16"
+          },
+          {
+            "name": "facing",
+            "type": "i16"
+          },
+          {
+            "name": "has_voted",
+            "type": "bool"
+          },
+          {
+            "name": "has_called_emergency",
+            "type": "bool"
           }
         ]
       }

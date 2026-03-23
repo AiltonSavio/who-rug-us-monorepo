@@ -42,7 +42,11 @@ export default function Home() {
           setProfileExists(true);
           setPlayerName(profile.name);
           const stored = loadSessionSignerFromStorage();
-          if (stored) setReadySigner(stored);
+          // Only use stored session key if it matches the on-chain profile
+          if (stored && stored.publicKey.toBase58() === profile.sessionSigner.toBase58()) {
+            setReadySigner(stored);
+          }
+          // If mismatched, fall through to "Continue" screen which creates a new one
         }
         setProfileChecked(true);
       })

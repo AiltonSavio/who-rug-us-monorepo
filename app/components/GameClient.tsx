@@ -11,7 +11,7 @@ import { CharacterIcon } from "./game/CharacterIcon";
 import { OfficeMap, getPlayerRoom } from "./game/OfficeMap";
 import { useGameState, type MergedGameState as GameState, type Player } from "@/hooks/useGameState";
 import { type Task } from "@/hooks/useGameMatch";
-import { useGameActions, setTxContext, getLastPing } from "@/hooks/useGameActions";
+import { useGameActions, setTxContext, getLastPing, getSpeedScale } from "@/hooks/useGameActions";
 import { TxThroughput } from "./game/TxThroughput";
 import { PublicKey, Connection } from "@solana/web3.js";
 import { SOLANA_CONFIG, COLORS } from "@/services/solana/config";
@@ -151,7 +151,8 @@ function LocalPlayerController({
   localFacingRef: React.MutableRefObject<number | null>;
 }) {
   const [, getKeys] = useKeyboardControls();
-  const speed = 5;
+  const BASE_SPEED = 5;
+  const speedScaleRef = useRef(1.0);
   const initialized = useRef(false);
   const lastServerPos = useRef({ x: 0, z: 0 });
   const interpolatedTarget = useRef(new THREE.Vector3(0, 0, 0));
@@ -162,6 +163,10 @@ function LocalPlayerController({
 
   useFrame((state, delta) => {
     if (!localPlayer || !localPlayer.isAlive || frozen) return;
+
+    // Dynamically scale speed based on network latency
+    speedScaleRef.current = getSpeedScale();
+    const speed = BASE_SPEED * speedScaleRef.current;
 
     // Detect server-side position jump (e.g. seat assignment, meeting teleport)
     const serverMoved = localPlayer.x !== lastServerPos.current.x || localPlayer.z !== lastServerPos.current.z;
@@ -220,8 +225,8 @@ function LocalPlayerController({
 
       predictedPosRef.current = { x: newX, z: newZ };
 
-      // Throttle network updates (~2Hz for devnet high latency, ~10Hz for local)
-      const sendInterval = SOLANA_CONFIG.isLocal ? 0.1 : 0.5;
+      // Throttle network updates: scale with ping (fast connection → 10Hz, slow → 2Hz)
+      const sendInterval = speedScaleRef.current >= 1.0 ? 0.1 : 0.1 / speedScaleRef.current;
       const now = state.clock.elapsedTime;
       if (now - lastSendTime.current > sendInterval) {
         onMovePlayer(newX, newZ);
@@ -576,11 +581,15 @@ export default function GameClient({ user, sessionSigner }: { user: any; session
             await new Promise((r) => setTimeout(r, 3000));
             console.log("Match delegated to ER!");
           } else {
-            console.log("Setting up private accounts (1 wallet approval)...");
-            await actions.setupPrivateAccounts(matchId);
-            await new Promise((r) => setTimeout(r, 3000));
-            console.log("Requesting VRF for game start...");
-            await actions.requestStartVrf();
+            // DEVNET: init secrets, VRF on base layer, then delegate all
+            console.log("Setting up player secrets...");
+            await actions.initPrivateAccounts(matchId);
+            console.log("Requesting VRF on base layer...");
+            await actions.requestStartVrfBaseLayer(matchId);
+            console.log("Waiting for VRF fulfillment...");
+            await actions.waitForGameReady(matchId, 60_000);
+            console.log("Delegating match + secrets to ER...");
+            await actions.delegateAndStartGame(matchId);
           }
         } catch (e) {
           console.error("Start game error:", e);
