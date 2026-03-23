@@ -83,7 +83,7 @@ export default function Home() {
         const fundIx = SystemProgram.transfer({
           fromPubkey: publicKey,
           toPubkey: kp.publicKey,
-          lamports: 50_000_000,
+          lamports: 200_000_000,
         });
         const updateIx = await actions.buildUpdateProfileIx(undefined, kp.publicKey);
         const tx = new Transaction().add(fundIx);
@@ -150,7 +150,7 @@ export default function Home() {
         SystemProgram.transfer({
           fromPubkey: publicKey,
           toPubkey: signer.publicKey,
-          lamports: 50_000_000,
+          lamports: 200_000_000,
         }),
         profileIx
       );

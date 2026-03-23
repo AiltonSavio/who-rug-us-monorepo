@@ -163,16 +163,19 @@ export function useGameActions(matchId: number | null, sessionSigner: Keypair | 
   // --- Delegation ---
 
   const delegateMatch = useCallback(async (targetMatchId: number) => {
-    if (!publicKey) return;
+    if (!sessionSigner) return;
     const [matchPda] = findGameMatchPda(targetMatchId);
     const validator = SOLANA_CONFIG.magic.localValidator;
-    const ix = await getProgram().methods.delegateMatch(validator).accounts({ payer: publicKey, gameMatch: matchPda }).instruction();
-    const sig = await sendTransaction(new Transaction().add(ix), baseConnection, { skipPreflight: true });
+    const ix = await getProgram().methods.delegateMatch(validator).accounts({ payer: sessionSigner.publicKey, gameMatch: matchPda }).instruction();
+    const { blockhash } = await baseConnection.getLatestBlockhash();
+    const tx = new Transaction().add(ix);
+    tx.recentBlockhash = blockhash; tx.feePayer = sessionSigner.publicKey; tx.sign(sessionSigner);
+    const sig = await baseConnection.sendRawTransaction(tx.serialize(), { skipPreflight: true });
     await baseConnection.confirmTransaction(sig, "confirmed");
-  }, [publicKey, sendTransaction, baseConnection, getProgram]);
+  }, [sessionSigner, baseConnection, getProgram]);
 
   const setupPrivateAccounts = useCallback(async (targetMatchId: number) => {
-    if (!publicKey || !isPer) return;
+    if (!sessionSigner || !isPer) return;
     const program = getProgram();
     const [matchPda] = findGameMatchPda(targetMatchId);
     const validator = SOLANA_CONFIG.magic.localValidator;
@@ -180,57 +183,59 @@ export function useGameActions(matchId: number | null, sessionSigner: Keypair | 
     if (wallets.length < 5) throw new Error("Game not full");
 
     const secretPdas = wallets.map((w) => findPlayerSecretPda(targetMatchId, w)[0]);
-    const { blockhash } = await baseConnection.getLatestBlockhash();
-    const allTxs: Transaction[] = [];
+    const payer = sessionSigner.publicKey;
 
-    const makeTx = (...ixs: any[]) => {
-      const tx = new Transaction(); ixs.forEach(ix => tx.add(ix));
-      tx.recentBlockhash = blockhash; tx.feePayer = publicKey; return tx;
+    const sendSessionBaseTx = async (...ixs: any[]) => {
+      const { blockhash } = await baseConnection.getLatestBlockhash();
+      const tx = new Transaction();
+      ixs.forEach(ix => tx.add(ix));
+      tx.recentBlockhash = blockhash; tx.feePayer = payer; tx.sign(sessionSigner);
+      const sig = await baseConnection.sendRawTransaction(tx.serialize(), { skipPreflight: true });
+      await baseConnection.confirmTransaction(sig, "confirmed");
     };
 
     // TX 1: Init secrets
-    allTxs.push(makeTx(await program.methods.initPlayerSecrets()
-      .accounts({ payer: publicKey, gameMatch: matchPda, playerSecret0: secretPdas[0], playerSecret1: secretPdas[1], playerSecret2: secretPdas[2], playerSecret3: secretPdas[3], playerSecret4: secretPdas[4] }).instruction()));
+    console.log("Initializing player secrets...");
+    await sendSessionBaseTx(await program.methods.initPlayerSecrets()
+      .accounts({ payer, gameMatch: matchPda, playerSecret0: secretPdas[0], playerSecret1: secretPdas[1], playerSecret2: secretPdas[2], playerSecret3: secretPdas[3], playerSecret4: secretPdas[4] }).instruction());
 
     // TX 2: Delegate match
-    allTxs.push(makeTx(await program.methods.delegateMatch(validator).accounts({ payer: publicKey, gameMatch: matchPda }).instruction()));
+    console.log("Delegating match...");
+    await sendSessionBaseTx(await program.methods.delegateMatch(validator).accounts({ payer, gameMatch: matchPda }).instruction());
 
     // TX 3+: Delegate secrets (batch 4 per tx)
     const delegateIxs: any[] = [];
     for (const w of wallets) {
       const [pda] = findPlayerSecretPda(targetMatchId, w);
       delegateIxs.push(await program.methods.delegatePlayerSecret(new BN(targetMatchId), w, validator)
-        .accounts({ payer: publicKey, playerSecret: pda }).instruction());
+        .accounts({ payer, playerSecret: pda }).instruction());
     }
     for (let i = 0; i < delegateIxs.length; i += 4) {
-      allTxs.push(makeTx(...delegateIxs.slice(i, i + 4)));
+      console.log(`Delegating secrets batch ${Math.floor(i/4) + 1}...`);
+      await sendSessionBaseTx(...delegateIxs.slice(i, i + 4));
     }
-
-    console.log(`Signing ${allTxs.length} setup transactions...`);
-    const signedTxs = await signAllTransactions(allTxs);
-    for (let i = 0; i < signedTxs.length; i++) {
-      console.log(`Sending setup tx ${i + 1}/${signedTxs.length}...`);
-      const sig = await baseConnection.sendRawTransaction(signedTxs[i].serialize(), { skipPreflight: true });
-      await baseConnection.confirmTransaction(sig, "confirmed");
-    }
-  }, [publicKey, signAllTransactions, baseConnection, getProgram, getPlayerWallets]);
+  }, [sessionSigner, baseConnection, getProgram, getPlayerWallets]);
 
   // --- VRF ---
 
   const requestStartVrfBaseLayer = useCallback(async (targetMatchId: number) => {
-    if (!publicKey) return;
+    if (!sessionSigner) return;
     const program = getProgram();
     const [matchPda] = findGameMatchPda(targetMatchId);
-    const accounts: any = { payer: publicKey, gameMatch: matchPda, oracleQueue: SOLANA_CONFIG.vrfOracleQueue };
+    const payer = sessionSigner.publicKey;
+    const accounts: any = { payer, gameMatch: matchPda, oracleQueue: SOLANA_CONFIG.vrfOracleQueue };
     if (isPer) {
       const wallets = await getPlayerWallets();
       const secretPdas = wallets.map((w) => findPlayerSecretPda(targetMatchId, w)[0]);
       Object.assign(accounts, { playerSecret0: secretPdas[0], playerSecret1: secretPdas[1], playerSecret2: secretPdas[2], playerSecret3: secretPdas[3], playerSecret4: secretPdas[4] });
     }
     const ix = await program.methods.requestStartVrf().accounts(accounts).instruction();
-    const sig = await sendTransaction(new Transaction().add(ix), baseConnection, { skipPreflight: true });
+    const { blockhash } = await baseConnection.getLatestBlockhash();
+    const tx = new Transaction().add(ix);
+    tx.recentBlockhash = blockhash; tx.feePayer = payer; tx.sign(sessionSigner);
+    const sig = await baseConnection.sendRawTransaction(tx.serialize(), { skipPreflight: true });
     await baseConnection.confirmTransaction(sig, "confirmed");
-  }, [publicKey, sendTransaction, baseConnection, getProgram, getPlayerWallets]);
+  }, [sessionSigner, baseConnection, getProgram, getPlayerWallets]);
 
   const waitForGameReady = useCallback(async (targetMatchId: number, timeoutMs: number = 30000) => {
     const [matchPda] = findGameMatchPda(targetMatchId);

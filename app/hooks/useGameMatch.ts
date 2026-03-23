@@ -160,7 +160,11 @@ export function useGameMatch(matchId: number | null) {
   const [isErActive, setIsErActive] = useState(false);
 
   useEffect(() => {
-    if (matchId === null) return;
+    if (matchId === null) {
+      setGameState(null);
+      setIsErActive(false);
+      return;
+    }
 
     const [matchPda] = findGameMatchPda(matchId);
     let cancelled = false;

@@ -39,6 +39,7 @@ type Props = {
   rugging?: boolean;
   showName?: boolean;
   localPredictedRef?: React.MutableRefObject<{ x: number; z: number }>;
+  localFacingRef?: React.MutableRefObject<number | null>;
 };
 
 function useCharacter(modelId: string) {
@@ -78,7 +79,7 @@ function useCharacter(modelId: string) {
   return { scene, mixer, animations };
 }
 
-export function CharacterModel({ player, isLocal, characterModel, visible, rugging = false, showName = true, localPredictedRef }: Props) {
+export function CharacterModel({ player, isLocal, characterModel, visible, rugging = false, showName = true, localPredictedRef, localFacingRef }: Props) {
   const ref = useRef<THREE.Group>(null);
   const prevTarget = useRef({ x: player.x, z: player.z });
   const smoothedVelocity = useRef(0);
@@ -150,7 +151,14 @@ export function CharacterModel({ player, isLocal, characterModel, visible, ruggi
     }
     const isMoving = smoothedVelocity.current > 0.3;
 
-    if (dist > 0.02) {
+    // Update facing: local player uses keyboard input ref, remote uses position deltas
+    if (isLocal && localFacingRef) {
+      // Local player: facing comes directly from keyboard input (no position noise)
+      if (localFacingRef.current !== null) {
+        lastFaceAngle.current = localFacingRef.current;
+      }
+    } else if (isMoving && dist > 0.05) {
+      // Remote player: derive facing from position deltas
       lastFaceAngle.current = Math.atan2(dx, dz);
     }
     prevTarget.current = { x: targetX, z: targetZ };
@@ -173,14 +181,13 @@ export function CharacterModel({ player, isLocal, characterModel, visible, ruggi
         currentAnim.current = targetAnim;
       }
 
-      // Face: movement direction > last movement direction > server-set facing
-      const targetAngle = lastFaceAngle.current ?? player.facing ?? 0;
-      if (isMoving) {
-        // While moving, use lastFaceAngle (updated from deltas)
+      // Smoothly rotate toward target facing angle
+      if (lastFaceAngle.current !== null) {
+        const targetAngle = lastFaceAngle.current;
+        const diff = ((targetAngle - ref.current.rotation.y + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+        const rotAlpha = 1 - Math.pow(1 - 0.15, delta * 60);
+        ref.current.rotation.y += diff * rotAlpha;
       }
-      const diff = ((targetAngle - ref.current.rotation.y + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
-      const rotAlpha = 1 - Math.pow(1 - 0.12, delta * 60);
-      ref.current.rotation.y += diff * rotAlpha;
     } else {
       if (currentAnim.current !== "die" && animations.die) {
         const prev = animations[currentAnim.current];

@@ -141,12 +141,14 @@ function LocalPlayerController({
   frozen,
   onPredictedMove,
   predictedPosRef,
+  localFacingRef,
 }: {
   onMovePlayer: (x: number, z: number) => void;
   localPlayer: Player | null;
   frozen: boolean;
   onPredictedMove: (x: number, z: number) => void;
   predictedPosRef: React.MutableRefObject<{ x: number; z: number }>;
+  localFacingRef: React.MutableRefObject<number | null>;
 }) {
   const [, getKeys] = useKeyboardControls();
   const speed = 5;
@@ -188,6 +190,11 @@ function LocalPlayerController({
     if (right) dx += 1;
 
     const isMovingInput = dx !== 0 || dz !== 0;
+
+    // Track facing from keyboard input (not position deltas)
+    if (isMovingInput) {
+      localFacingRef.current = Math.atan2(dx, dz);
+    }
 
     wasMoving.current = isMovingInput;
 
@@ -397,6 +404,7 @@ export default function GameClient({ user, sessionSigner }: { user: any; session
   const [ejectedPlayers, setEjectedPlayers] = useState<Set<string>>(new Set());
   const [predictedPos, setPredictedPos] = useState<{ x: number; z: number } | null>(null);
   const predictedPosRef = useRef<{ x: number; z: number }>({ x: 0, z: 0 });
+  const localFacingRef = useRef<number | null>(null);
   const hasMovedRef = useRef(false);
 
   // Init predicted position from server when player data first arrives
@@ -416,6 +424,27 @@ export default function GameClient({ user, sessionSigner }: { user: any; session
   const [isDoingTask, setIsDoingTask] = useState(false);
   const wasAlive = useRef(true);
   const prevPhase = useRef<string>("");
+
+  // Reset ALL game state when matchId changes (new match or play again)
+  useEffect(() => {
+    posInitialized.current = false;
+    hasMovedRef.current = false;
+    wasAlive.current = true;
+    prevPhase.current = "";
+    predictedPosRef.current = { x: 0, z: 0 };
+    setEjectedPlayers(new Set());
+    setPredictedPos(null);
+    setKnownDead(new Set());
+    setRuggedScreen(false);
+    setActiveTaskModal(null);
+    setTaskProgress(0);
+    setIsDoingTask(false);
+    setMovementFrozen(false);
+    setVoteResults({});
+    setEjectionReveal(null);
+    setLocalVote(null);
+    setRoleRevealed(false);
+  }, [matchId]);
 
   // Merge predicted position with local player for immediate visual feedback
   const localPlayerWithPrediction = localPlayer && predictedPos
@@ -440,6 +469,10 @@ export default function GameClient({ user, sessionSigner }: { user: any; session
       }
     }
     wasAlive.current = localPlayer.isAlive;
+    // Clear matchId when dead so reload goes to main screen
+    if (!localPlayer.isAlive) {
+      sessionStorage.removeItem("who-rug-us-match-id");
+    }
   }, [localPlayer?.isAlive]);
 
   // Detect when local player gets laid off (ejected via voting)
@@ -500,6 +533,8 @@ export default function GameClient({ user, sessionSigner }: { user: any; session
 
   // Auto-start when 5 players have joined (last player triggers)
   const delegatedRef = useRef(false);
+  // Reset when matchId changes (new match or play again)
+  useEffect(() => { delegatedRef.current = false; }, [matchId]);
   useEffect(() => {
     if (!gameState || !publicKey || !sessionSigner || delegatedRef.current) return;
     if (matchId === null) return;
@@ -815,30 +850,43 @@ export default function GameClient({ user, sessionSigner }: { user: any; session
                 </div>
               ))}
             </div>
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (chatInput.trim()) {
-                  sendChatMessage(chatInput.trim());
-                  setChatInput("");
-                }
-              }}
-              className="p-3 border-t border-gray-700 flex gap-2"
-            >
-              <input
-                type="text"
-                value={chatInput}
-                onChange={(e) => setChatInput(e.target.value)}
-                placeholder="Type a message..."
-                className="flex-1 bg-gray-900 border border-gray-600 rounded px-3 py-2 text-white focus:outline-none focus:border-[#00D4FF]"
-              />
-              <button type="submit" className="bg-[#00D4FF] text-black px-4 py-2 rounded font-bold hover:bg-opacity-80">SEND</button>
-            </form>
+            {localPlayer?.isAlive ? (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (chatInput.trim()) {
+                    sendChatMessage(chatInput.trim());
+                    setChatInput("");
+                  }
+                }}
+                className="p-3 border-t border-gray-700 flex gap-2"
+              >
+                <input
+                  type="text"
+                  value={chatInput}
+                  onChange={(e) => setChatInput(e.target.value)}
+                  placeholder="Type a message..."
+                  className="flex-1 bg-gray-900 border border-gray-600 rounded px-3 py-2 text-white focus:outline-none focus:border-[#00D4FF]"
+                />
+                <button type="submit" className="bg-[#00D4FF] text-black px-4 py-2 rounded font-bold hover:bg-opacity-80">SEND</button>
+              </form>
+            ) : (
+              <div className="p-3 border-t border-gray-700 text-center text-gray-500 font-mono text-sm">
+                You are eliminated — spectating
+              </div>
+            )}
           </div>
 
           {/* Voting Panel */}
           <div className="bg-[#112233] border border-gray-700 rounded-xl flex flex-col overflow-hidden h-[400px]">
-            <div className="bg-gray-800 p-3 font-bold border-b border-gray-700">CAST YOUR VOTE</div>
+            <div className="bg-gray-800 p-3 font-bold border-b border-gray-700">
+              {localPlayer?.isAlive ? "CAST YOUR VOTE" : "VOTING IN PROGRESS"}
+            </div>
+            {!localPlayer?.isAlive ? (
+              <div className="flex-1 flex items-center justify-center text-gray-500 font-mono">
+                You are eliminated — spectating
+              </div>
+            ) : (
             <div className="flex-1 overflow-y-auto p-4 grid grid-cols-2 gap-4">
               {Object.values(gameState.players).map((p, index) => {
                 if (!p.isAlive) return null;
@@ -894,6 +942,7 @@ export default function GameClient({ user, sessionSigner }: { user: any; session
                 SKIP VOTE
               </button>
             </div>
+            )}
           </div>
         </div>
       </div>
@@ -976,8 +1025,7 @@ export default function GameClient({ user, sessionSigner }: { user: any; session
           }}
           whileTap={{ scale: 0.95 }}
           onClick={() => {
-            sessionStorage.removeItem("who-rug-us-match-id");
-            window.location.reload();
+            setMatchId(null);
           }}
           className="px-8 py-4 bg-[#00D4FF] text-black font-bold rounded-lg text-xl uppercase tracking-wider z-10 border-2 border-transparent hover:border-white glitch-button glitch-button-blue"
           data-text="PLAY AGAIN"
@@ -1222,6 +1270,7 @@ export default function GameClient({ user, sessionSigner }: { user: any; session
               frozen={movementFrozen}
               onPredictedMove={(x, z) => { hasMovedRef.current = true; setPredictedPos({ x, z }); }}
               predictedPosRef={predictedPosRef}
+              localFacingRef={localFacingRef}
             />
 
             {(() => {
@@ -1253,6 +1302,7 @@ export default function GameClient({ user, sessionSigner }: { user: any; session
                       rugging={p.id === localPlayerId && isRugging}
                       showName={roleRevealed}
                       localPredictedRef={p.id === localPlayerId ? predictedPosRef : undefined}
+                      localFacingRef={p.id === localPlayerId ? localFacingRef : undefined}
                     />
                   </Suspense>
                 );
