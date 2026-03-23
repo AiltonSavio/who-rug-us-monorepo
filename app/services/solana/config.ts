@@ -26,12 +26,16 @@ export const SOLANA_CONFIG = {
   magic: {
     programId: new PublicKey("Magic11111111111111111111111111111111111111"),
     contextId: new PublicKey("MagicContext1111111111111111111111111111111"),
-    localValidator: isLocal
-      ? new PublicKey(
-          process.env.NEXT_PUBLIC_LOCAL_ER_VALIDATOR ??
-            "mAGicPQYBMvcYveUZA5F5UNNwyHvfYh5xkLS2Fr1mev"
-        )
-      : null,
+    // Regular ER validator (for public accounts like GameMatch)
+    validator: new PublicKey(
+      isLocal
+        ? (process.env.NEXT_PUBLIC_LOCAL_ER_VALIDATOR ?? "mAGicPQYBMvcYveUZA5F5UNNwyHvfYh5xkLS2Fr1mev")
+        : (process.env.NEXT_PUBLIC_ER_VALIDATOR ?? "MUS3hc9TCw4cGC12vHNoYcCGzJG1txjgQLZWVoeNHNd")
+    ),
+    // TEE validator (for private accounts like PlayerSecret)
+    teeValidator: isLocal ? null : new PublicKey(
+      process.env.NEXT_PUBLIC_TEE_VALIDATOR ?? "FnE6VJT5QNZdedZPnCoLsARgBwoE6DeJNjBs2H1gySXA"
+    ),
   },
   permissionProgram: new PublicKey("BTWAqWNBmF2TboMh3fxMJfgR16xGHYD7Kgr2dPwbRPBi"),
   vrfOracleQueue: new PublicKey(

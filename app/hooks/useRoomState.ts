@@ -65,9 +65,7 @@ export function useRoomState(matchId: number | null, roomIndex: number | null) {
     let cancelled = false;
     let subId: number | null = null;
 
-    const connection = SOLANA_CONFIG.isLocal
-      ? erConnection
-      : new Connection(SOLANA_CONFIG.teeRpcUrl);
+    const connection = erConnection;
 
     const provider = new AnchorProvider(
       connection,

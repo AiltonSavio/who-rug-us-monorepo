@@ -28,6 +28,7 @@ interface GameWalletContextValue {
     options?: SendOptions
   ) => Promise<string>;
   signAllTransactions: (txs: Transaction[]) => Promise<Transaction[]>;
+  signMessage: ((message: Uint8Array) => Promise<Uint8Array>) | null;
   isBurner: boolean;
   createBurner: () => Promise<void>;
   isLocalnet: boolean;
@@ -115,6 +116,10 @@ export function GameWalletProvider({ children }: { children: ReactNode }) {
           }
           return txs;
         },
+        signMessage: async (message: Uint8Array) => {
+          const nacl = await import("tweetnacl");
+          return nacl.sign.detached(message, burnerKp.secretKey);
+        },
         isBurner: true,
         createBurner,
         isLocalnet: SOLANA_CONFIG.isLocal,
@@ -132,9 +137,9 @@ export function GameWalletProvider({ children }: { children: ReactNode }) {
         if (adapter.signAllTransactions) {
           return adapter.signAllTransactions(txs);
         }
-        // Fallback: sign one by one (shouldn't happen with modern wallets)
         throw new Error("Wallet does not support signAllTransactions");
       },
+      signMessage: adapter.signMessage ? (msg: Uint8Array) => adapter.signMessage!(msg) : null,
       isBurner: false,
       createBurner,
       isLocalnet: SOLANA_CONFIG.isLocal,

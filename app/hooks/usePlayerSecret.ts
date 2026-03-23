@@ -39,14 +39,18 @@ function decodePlayerSecret(data: any, wallet: string): PlayerSecretData | null 
     };
   });
 
-  return {
-    role,
-    votedFor: data.votedFor,
-    tasks,
-  };
+  return { role, votedFor: data.votedFor, tasks };
 }
 
-export function usePlayerSecret(matchId: number | null, wallet: PublicKey | null) {
+/**
+ * Read own PlayerSecret. Uses TEE authenticated connection on devnet (PER),
+ * falls back to ER connection on localnet or if TEE auth unavailable.
+ */
+export function usePlayerSecret(
+  matchId: number | null,
+  wallet: PublicKey | null,
+  teeConnection?: Connection | null
+) {
   const { erConnection } = useSolanaConnection();
   const [secretData, setSecretData] = useState<PlayerSecretData | null>(null);
 
@@ -57,10 +61,8 @@ export function usePlayerSecret(matchId: number | null, wallet: PublicKey | null
     let cancelled = false;
     let subId: number | null = null;
 
-    // Use TEE connection on devnet, ER on localnet
-    const connection = SOLANA_CONFIG.isLocal
-      ? erConnection
-      : new Connection(SOLANA_CONFIG.teeRpcUrl);
+    // Use TEE connection if authenticated, otherwise fall back to ER
+    const connection = teeConnection || erConnection;
 
     const provider = new AnchorProvider(
       connection,
@@ -81,14 +83,12 @@ export function usePlayerSecret(matchId: number | null, wallet: PublicKey | null
       }
     };
 
-    // Subscribe for updates
     subId = connection.onAccountChange(
       secretPda,
       (accountInfo) => tryDecode(accountInfo.data),
       "processed"
     );
 
-    // Initial fetch
     connection.getAccountInfo(secretPda).then((info) => {
       if (info && !cancelled) tryDecode(info.data);
     }).catch(() => {});
@@ -99,7 +99,7 @@ export function usePlayerSecret(matchId: number | null, wallet: PublicKey | null
         connection.removeAccountChangeListener(subId);
       }
     };
-  }, [matchId, wallet, erConnection]);
+  }, [matchId, wallet, erConnection, teeConnection]);
 
   return { secretData };
 }

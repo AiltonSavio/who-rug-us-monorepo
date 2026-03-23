@@ -8,6 +8,7 @@ import { useSolanaConnection } from "@/contexts/SolanaConnectionContext";
 import { SOLANA_CONFIG } from "@/services/solana/config";
 import {
   findGameMatchPda, findMatchQueuePda, findPlayerProfilePda, findPlayerSecretPda,
+  findGroupPda, findPermissionPda,
 } from "@/services/solana/pda";
 import idlJson from "@/services/solana/idl.json";
 
@@ -54,18 +55,19 @@ export function setTxContext(color: string, name: string) {
 async function sendSessionTx(connection: Connection, ix: any, sessionSigner: Keypair) {
   try {
     const start = performance.now();
-    const { blockhash } = await connection.getLatestBlockhash();
     const tx = new Transaction().add(ix);
+    const { blockhash } = await connection.getLatestBlockhash();
     tx.recentBlockhash = blockhash; tx.feePayer = sessionSigner.publicKey; tx.sign(sessionSigner);
     const sim = await connection.simulateTransaction(tx);
     if (sim.value.err) {
-      console.error("[ER sim fail]", JSON.stringify(sim.value.err), sim.value.logs?.slice(-3));
+      console.error("[ER fail]", JSON.stringify(sim.value.err), sim.value.logs?.slice(-3));
     }
     const sig = await connection.sendRawTransaction(tx.serialize(), { skipPreflight: true });
+
     const pingMs = Math.round(performance.now() - start);
     recordPing(pingMs);
     pushTxEntry({
-      sig: sig,
+      sig,
       playerColor: txPlayerColor,
       playerName: txPlayerName,
       type: "out",
@@ -213,7 +215,7 @@ export function useGameActions(matchId: number | null, sessionSigner: Keypair | 
     if (!sessionSigner) return;
     await ensureSessionFunded();
     const [matchPda] = findGameMatchPda(targetMatchId);
-    const validator = SOLANA_CONFIG.magic.localValidator;
+    const validator = SOLANA_CONFIG.magic.validator;
     const ix = await getProgram().methods.delegateMatch(validator).accounts({ payer: sessionSigner.publicKey, gameMatch: matchPda }).instruction();
     const { blockhash, lastValidBlockHeight } = await baseConnection.getLatestBlockhash();
     const tx = new Transaction().add(ix);
@@ -259,34 +261,64 @@ export function useGameActions(matchId: number | null, sessionSigner: Keypair | 
     console.log("Initializing player secrets...");
     await sendSessionBaseTx(await program.methods.initPlayerSecrets()
       .accounts({ payer, gameMatch: matchPda, playerSecret0: secretPdas[0], playerSecret1: secretPdas[1], playerSecret2: secretPdas[2], playerSecret3: secretPdas[3], playerSecret4: secretPdas[4] }).instruction());
+
+    // Create Permission Group + Permission for each PlayerSecret (TEE read access)
+    console.log("Creating PER permissions...");
+    for (let i = 0; i < wallets.length; i++) {
+      const [groupPda] = findGroupPda(secretPdas[i]);
+      const [permissionPda] = findPermissionPda(secretPdas[i]);
+      await sendSessionBaseTx(await program.methods.createPlayerPermission()
+        .accounts({
+          payer,
+          playerSecret: secretPdas[i],
+          group: groupPda,
+          permission: permissionPda,
+          permissionProgram: SOLANA_CONFIG.permissionProgram,
+        }).instruction());
+    }
   }, [sessionSigner, getProgram, getPlayerWallets, ensureSessionFunded, sendSessionBaseTx]);
 
-  /** PER: Delegate match + secrets to ER after VRF fulfilled */
+  /** PER: Delegate match (regular ER) + secrets (TEE) after VRF fulfilled */
   const delegateAndStartGame = useCallback(async (targetMatchId: number) => {
     if (!sessionSigner || !isPer) return;
     const program = getProgram();
     const [matchPda] = findGameMatchPda(targetMatchId);
-    const validator = SOLANA_CONFIG.magic.localValidator;
+    const erValidator = SOLANA_CONFIG.magic.validator;      // regular ER for public GameMatch
+    const teeValidator = SOLANA_CONFIG.magic.teeValidator;  // TEE for private PlayerSecrets
     const wallets = await getPlayerWallets();
     const payer = sessionSigner.publicKey;
 
-    console.log("Delegating match...");
-    await sendSessionBaseTx(await program.methods.delegateMatch(validator).accounts({ payer, gameMatch: matchPda }).instruction());
+    // Delegate GameMatch to regular ER (public, anyone can read/write)
+    console.log("Delegating match to ER...");
+    await sendSessionBaseTx(await program.methods.delegateMatch(erValidator).accounts({ payer, gameMatch: matchPda }).instruction());
 
+    // Delegate PlayerSecrets to TEE (private, permission-gated reads)
+    const secretValidator = teeValidator || erValidator; // fallback to regular ER on localnet
     const delegateIxs: any[] = [];
     for (const w of wallets) {
       const [pda] = findPlayerSecretPda(targetMatchId, w);
-      delegateIxs.push(await program.methods.delegatePlayerSecret(new BN(targetMatchId), w, validator)
+      delegateIxs.push(await program.methods.delegatePlayerSecret(new BN(targetMatchId), w, secretValidator)
         .accounts({ payer, playerSecret: pda }).instruction());
     }
     for (let i = 0; i < delegateIxs.length; i += 4) {
-      console.log(`Delegating secrets batch ${Math.floor(i/4) + 1}...`);
+      console.log(`Delegating secrets to TEE batch ${Math.floor(i/4) + 1}...`);
       await sendSessionBaseTx(...delegateIxs.slice(i, i + 4));
     }
 
-    await new Promise((r) => setTimeout(r, 3000));
-    console.log("All accounts delegated to ER!");
-  }, [sessionSigner, getProgram, getPlayerWallets, sendSessionBaseTx]);
+    // Wait for ER to pick up delegated accounts (poll until readable)
+    console.log("Waiting for ER to pick up accounts...");
+    const [matchPdaCheck] = findGameMatchPda(targetMatchId);
+    for (let i = 0; i < 20; i++) {
+      await new Promise((r) => setTimeout(r, 1000));
+      try {
+        const info = await erConnection.getAccountInfo(matchPdaCheck);
+        if (info && info.data.length > 0) {
+          console.log("ER has the accounts!");
+          break;
+        }
+      } catch {}
+    }
+  }, [sessionSigner, getProgram, getPlayerWallets, sendSessionBaseTx, erConnection]);
 
   // --- VRF ---
 

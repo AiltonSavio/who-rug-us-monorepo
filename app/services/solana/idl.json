@@ -278,6 +278,51 @@
       "args": []
     },
     {
+      "name": "create_player_permission",
+      "docs": [
+        "Create a Group + Permission for one PlayerSecret so the TEE restricts reads to the owner.",
+        "Called once per player after init_player_secrets, before delegation."
+      ],
+      "discriminator": [
+        166,
+        251,
+        27,
+        79,
+        162,
+        158,
+        149,
+        149
+      ],
+      "accounts": [
+        {
+          "name": "payer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "player_secret",
+          "writable": true
+        },
+        {
+          "name": "group",
+          "writable": true
+        },
+        {
+          "name": "permission",
+          "writable": true
+        },
+        {
+          "name": "permission_program",
+          "address": "BTWAqWNBmF2TboMh3fxMJfgR16xGHYD7Kgr2dPwbRPBi"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "create_profile",
       "discriminator": [
         225,

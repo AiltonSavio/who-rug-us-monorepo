@@ -52,7 +52,7 @@ function useAllPlayerSecrets(matchId: number | null, phase: string | null, playe
 
   useEffect(() => {
     if (matchId === null || phase !== "ended" || playerWallets.length === 0 || isLegacy) return;
-    const connection = SOLANA_CONFIG.isLocal ? erConnection : new Connection(SOLANA_CONFIG.teeRpcUrl);
+    const connection = erConnection;
     const provider = new AnchorProvider(connection,
       { publicKey: PublicKey.default, signTransaction: async (tx) => tx, signAllTransactions: async (txs) => txs } as any,
       { commitment: "processed" });
@@ -75,12 +75,16 @@ function useAllPlayerSecrets(matchId: number | null, phase: string | null, playe
   return allSecrets;
 }
 
-export function useGameState(matchId: number | null, wallet: PublicKey | null) {
+export function useGameState(
+  matchId: number | null,
+  wallet: PublicKey | null,
+  teeConnection?: Connection | null
+) {
   const { gameState, isErActive } = useGameMatch(matchId);
   const isLegacy = gameState?.isLegacy ?? false;
 
   // Only use PlayerSecret hook in PER mode
-  const { secretData } = usePlayerSecret(isLegacy ? null : matchId, isLegacy ? null : wallet);
+  const { secretData } = usePlayerSecret(isLegacy ? null : matchId, isLegacy ? null : wallet, teeConnection);
 
   const playerWallets = useMemo(() => (gameState ? Object.keys(gameState.players) : []), [gameState]);
   const allSecrets = useAllPlayerSecrets(matchId, gameState?.phase ?? null, playerWallets, isLegacy);

@@ -2,6 +2,11 @@ use anchor_lang::prelude::*;
 use ephemeral_rollups_sdk::anchor::{commit, delegate, ephemeral};
 use ephemeral_rollups_sdk::cpi::DelegateConfig;
 use ephemeral_rollups_sdk::ephem::commit_and_undelegate_accounts;
+#[cfg(feature = "per-enabled")]
+use ephemeral_rollups_sdk::access_control::{
+    CreateGroupCpiBuilder, CreateGroupInstructionArgs,
+    CreatePermissionCpiBuilder, MAGICBLOCK_PERMISSION_PROGRAM_ID,
+};
 use ephemeral_vrf_sdk::anchor::vrf;
 use ephemeral_vrf_sdk::instructions::{create_request_randomness_ix, RequestRandomnessParams};
 use ephemeral_vrf_sdk::types::SerializableAccountMeta;
@@ -439,6 +444,43 @@ pub mod who_rug_us {
         ctx.accounts.delegate_player_secret(&ctx.accounts.payer, &[PLAYER_SECRET_SEED, &match_id.to_le_bytes(), player_wallet.as_ref()], local_delegate_config(validator))?; Ok(())
     }
 
+    /// Create a Group + Permission for one PlayerSecret so the TEE restricts reads to the owner.
+    /// Called once per player after init_player_secrets, before delegation.
+    #[cfg(feature = "per-enabled")]
+    pub fn create_player_permission(ctx: Context<CreatePlayerPermissionCtx>) -> Result<()> {
+        let player_secret = &ctx.accounts.player_secret;
+        let match_id = player_secret.match_id;
+        let player_wallet = player_secret.wallet;
+        let bump = player_secret.bump;
+
+        // CPI: Create Group with members = [player_wallet]
+        CreateGroupCpiBuilder::new(&ctx.accounts.permission_program)
+            .group(&ctx.accounts.group)
+            .payer(&ctx.accounts.payer)
+            .system_program(&ctx.accounts.system_program)
+            .id(player_secret.key())
+            .members(vec![player_wallet])
+            .invoke()?;
+
+        // CPI: Create Permission linking player_secret → group
+        // PlayerSecret PDA must sign (invoke_signed with PDA seeds)
+        let seeds: &[&[u8]] = &[
+            PLAYER_SECRET_SEED,
+            &match_id.to_le_bytes(),
+            player_wallet.as_ref(),
+            &[bump],
+        ];
+        CreatePermissionCpiBuilder::new(&ctx.accounts.permission_program)
+            .permission(&ctx.accounts.permission)
+            .delegated_account(&ctx.accounts.player_secret.to_account_info())
+            .group(&ctx.accounts.group)
+            .payer(&ctx.accounts.payer)
+            .system_program(&ctx.accounts.system_program)
+            .invoke_signed(&[seeds])?;
+
+        Ok(())
+    }
+
     #[cfg(feature = "per-enabled")]
     pub fn request_start_vrf(ctx: Context<RequestStartVrfPer>) -> Result<()> {
         let gm = &mut ctx.accounts.game_match;
@@ -720,6 +762,25 @@ pub struct DelegatePlayerSecretCtx<'info> {
     #[account(mut)] pub payer: Signer<'info>,
     #[account(mut, del)] /// CHECK: PlayerSecret PDA
     pub player_secret: AccountInfo<'info>,
+}
+
+#[cfg(feature = "per-enabled")]
+#[derive(Accounts)]
+pub struct CreatePlayerPermissionCtx<'info> {
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    #[account(mut)]
+    pub player_secret: Account<'info, PlayerSecret>,
+    /// CHECK: Group PDA created by Permission Program
+    #[account(mut)]
+    pub group: AccountInfo<'info>,
+    /// CHECK: Permission PDA created by Permission Program
+    #[account(mut)]
+    pub permission: AccountInfo<'info>,
+    /// CHECK: MagicBlock Permission Program
+    #[account(address = MAGICBLOCK_PERMISSION_PROGRAM_ID)]
+    pub permission_program: AccountInfo<'info>,
+    pub system_program: Program<'info, System>,
 }
 
 #[cfg(feature = "per-enabled")]

@@ -65,3 +65,20 @@ export function findCorridorStatePda(
     SOLANA_CONFIG.programId
   );
 }
+
+// Permission Program PDAs (MagicBlock PER)
+const PERMISSION_PROGRAM_ID = SOLANA_CONFIG.permissionProgram;
+
+export function findGroupPda(id: PublicKey): [PublicKey, number] {
+  return PublicKey.findProgramAddressSync(
+    [Buffer.from("group:"), id.toBuffer()],
+    PERMISSION_PROGRAM_ID
+  );
+}
+
+export function findPermissionPda(account: PublicKey): [PublicKey, number] {
+  return PublicKey.findProgramAddressSync(
+    [Buffer.from("permission:"), account.toBuffer()],
+    PERMISSION_PROGRAM_ID
+  );
+}

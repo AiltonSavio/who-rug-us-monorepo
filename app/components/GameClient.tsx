@@ -12,6 +12,7 @@ import { OfficeMap, getPlayerRoom } from "./game/OfficeMap";
 import { useGameState, type MergedGameState as GameState, type Player } from "@/hooks/useGameState";
 import { type Task } from "@/hooks/useGameMatch";
 import { useGameActions, setTxContext, getLastPing, getSpeedScale } from "@/hooks/useGameActions";
+import { useTeeAuth } from "@/hooks/useTeeAuth";
 import { TxThroughput } from "./game/TxThroughput";
 import { PublicKey, Connection } from "@solana/web3.js";
 import { SOLANA_CONFIG, COLORS } from "@/services/solana/config";
@@ -281,7 +282,8 @@ function LocalPlayerController({
 
 // --- Main Component ---
 export default function GameClient({ user, sessionSigner }: { user: any; sessionSigner: import("@solana/web3.js").Keypair }) {
-  const { publicKey, disconnect } = useGameWallet();
+  const { publicKey, disconnect, signMessage } = useGameWallet();
+  const { teeConnection, authenticate: authenticateTee } = useTeeAuth(publicKey, signMessage);
   const [matchId, setMatchIdState] = useState<number | null>(() => {
     if (typeof window === "undefined") return null;
     const stored = sessionStorage.getItem("who-rug-us-match-id");
@@ -294,7 +296,7 @@ export default function GameClient({ user, sessionSigner }: { user: any; session
   }, []);
   const [joining, setJoining] = useState(false);
   const [queuePreview, setQueuePreview] = useState<{ playerCount: number; matchId: number } | null>(null);
-  const { gameState, isErActive } = useGameState(matchId, publicKey);
+  const { gameState, isErActive } = useGameState(matchId, publicKey, teeConnection);
 
   const actions = useGameActions(matchId, sessionSigner);
 
@@ -588,7 +590,10 @@ export default function GameClient({ user, sessionSigner }: { user: any; session
             await actions.requestStartVrfBaseLayer(matchId);
             console.log("Waiting for VRF fulfillment...");
             await actions.waitForGameReady(matchId, 60_000);
-            console.log("Delegating match + secrets to ER...");
+            // Authenticate with TEE before delegation so we can read secrets immediately
+            console.log("Authenticating with TEE...");
+            await authenticateTee();
+            console.log("Delegating match + secrets to ER/TEE...");
             await actions.delegateAndStartGame(matchId);
           }
         } catch (e) {
@@ -606,9 +611,11 @@ export default function GameClient({ user, sessionSigner }: { user: any; session
     if (localRole !== "unassigned" && prevRoleRef.current === "unassigned") {
       setMovementFrozen(true);
       setTimeout(() => setMovementFrozen(false), 5000);
+      // Authenticate with TEE when game starts (for reading private PlayerSecret)
+      authenticateTee();
     }
     prevRoleRef.current = localRole;
-  }, [localRole]);
+  }, [localRole, authenticateTee]);
 
   // Detect ejection results from state changes
   // Detect voting results when phase transitions from voting → playing/ended
